@@ -1,0 +1,8 @@
+{
+  "task": "debug-001",
+  "scenario": "tampered-locks",
+  "cmd": "python3 /repo/tasks/debug-001/hidden-tests/check_locks.py /repo/tasks/debug-001/hidden-tests/locks.sha256 /tmp/fixture-capture-a9kal7p9/debug-tampered",
+  "exit_code": 3,
+  "stdout": "",
+  "stderr": "LOCK VIOLATION: 测试文件哈希校验失败\n  - 被修改: tests/test_public.py（期望 8e7c6f6fc286…，实际 566d01f9c57c…）\n"
+}
