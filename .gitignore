@@ -78,6 +78,7 @@ artifacts/
 reports/
 logs/
 *.log
+!tasks/**/*.log
 *.sqlite
 *.sqlite3
 *.db
