@@ -64,6 +64,37 @@
         }
       }
     },
+    "game-001": {
+      "baseline": "docker",
+      "builds": {
+        "docker": {
+          "built_at": "2026-12-04T23:04:23.056524+00:00",
+          "digest": "sha256:adf08b24f355351f5f5bfad8efaa728ae2492b9ec18c4735b8d5772deda54427",
+          "fingerprint": {
+            "packages_hash": "d3f504d2cd9e905ff2606c8d5e4f7a2d3e8154fc127c93353800334dacd5675e",
+            "path": "/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "permissions": {
+              "home_writable": true,
+              "setuid_count": 0,
+              "sudo_present": false,
+              "workspace_writable": true
+            },
+            "toolchains": {
+              "bash": "GNU bash, version 5.2.37(1)-release (aarch64-unknown-linux-gnu)",
+              "patch": "GNU patch 2.8",
+              "python": "Python 3.12.16"
+            },
+            "user": {
+              "gid": 10001,
+              "id": "uid=10001(agent) gid=10001(agent) groups=10001(agent)",
+              "uid": 10001
+            }
+          },
+          "kind": "oci",
+          "ref": "llm-eval/game-001:local"
+        }
+      }
+    },
     "logic-001": {
       "baseline": "docker",
       "builds": {
