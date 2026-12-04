@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from evalspleef_sbx_tart.provider import TartProvider
@@ -19,7 +19,7 @@ from evalspleef.spi.errors import (
     SandboxCreateError,
     SandboxLost,
 )
-from evalspleef.spi.sandbox import Resources, SandboxSpec, TemplateRef
+from evalspleef.spi.sandbox import Resources, SandboxSpec, TemplateKind, TemplateRef
 
 SpecFactory = Callable[..., SandboxSpec]
 ProviderFactory = Callable[..., TartProvider]
@@ -185,6 +185,18 @@ async def test_create_rejects_gpu_and_non_tart_template(
     oci_spec = replace(spec, template=TemplateRef(kind="oci", ref="x", digest="sha256:" + "b" * 64))
     with pytest.raises(CapabilityNotSupported):
         await provider.create(oci_spec)
+
+
+async def test_declares_the_template_kind_it_boots(
+    provider: TartProvider, spec_factory: SpecFactory
+) -> None:
+    # The control plane hands an instance the template built for its declared kind.
+    spec = spec_factory("kinds")
+    declared = provider.capabilities().template_kinds
+    assert spec.template.kind in declared
+    for kind in sorted(set(get_args(TemplateKind)) - declared):
+        with pytest.raises(CapabilityNotSupported, match="templates, got"):
+            await provider.create(replace(spec, template=replace(spec.template, kind=kind)))
 
 
 async def test_macos_slot_limit_and_linux_exemption(

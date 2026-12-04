@@ -43,6 +43,7 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    TemplateKind,
     unenforceable_paths,
 )
 from evalspleef.spi.secrets import SecretResolver
@@ -52,6 +53,7 @@ from .sandbox import TartSandbox
 
 _NAME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]")
 _ZERO_DIGEST = "sha256:" + "0" * 64
+_TEMPLATE_KINDS: frozenset[TemplateKind] = frozenset({"tart_image"})
 _USABLE_NET_MODES = frozenset(
     {NetMode.OFF, NetMode.FULL, NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR}
 )
@@ -140,6 +142,7 @@ class TartProvider(SandboxProvider):
             max_resources=None,
             typical_start_s=60.0,
             reset_cost_s=60.0,
+            template_kinds=_TEMPLATE_KINDS,
             # The macOS system volume is read-only, so /verify cannot be created.
             verify_root="/workspace/verify",
         )
@@ -327,9 +330,9 @@ class TartProvider(SandboxProvider):
             raise CapabilityNotSupported(
                 f"tart on Apple Silicon cannot run arch {spec.arch.value!r}"
             )
-        if spec.template.kind != "tart_image":
+        if spec.template.kind not in caps.template_kinds:
             raise CapabilityNotSupported(
-                f"tart needs a tart_image template, got {spec.template.kind!r}"
+                f"tart boots {sorted(caps.template_kinds)} templates, got {spec.template.kind!r}"
             )
         if spec.resources.gpus > 0:
             raise CapabilityNotSupported("tart guests do not expose GPUs")
