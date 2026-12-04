@@ -199,6 +199,33 @@ Prompts come from a seeded generator (`--seed`, random when unset, always record
 
 Results live in the store (`SPLEEF_STORE_URL`), the append-only event log (`SPLEEF_EVENTS_URL`, the authority every row is projected from), and the release directory written by `batch report --release`: leaderboard, cell drill-down, version manifest, probe summary, inference performance, judge panel and costs.
 
+### The resident control-plane service: `spleef service serve`
+
+The scheduled duties a one-shot command cannot own run in one long-lived process against the same store (the compose `control` service runs it):
+
+```bash
+spleef service serve --models config/models.yaml --providers config/providers.yaml \
+  --store-url "$SPLEEF_STORE_URL"      # SIGTERM or Ctrl-C hands the leader lease back
+```
+
+| Duty | Every | What it does |
+| --- | --- | --- |
+| project | 15 s | folds batch lifecycle events (`batch freeze` / `batch run` record Draft -> Frozen -> Running -> Graded) into the `batch_state` table; raises quota alerts from `budget.threshold` and carrier quota incidents, and frequent cold-start alerts (3 within an hour) |
+| expire-tickets | 5 min | assisted deploy tickets open for 24 h fail their endpoint |
+| refresh-endpoints | 60 s | API-mode deployments the provider reports ready move deploying -> verifying (then run `models probe`) |
+| expire-paused | 60 s | trials paused for a human past `--max-pause-s` (1800) become invalid, as `trials expire-paused` |
+| reap | `--reap-interval-s` (600) | `reap(labels={batch})` on every carrier for every known batch; sandboxes older than `--orphan-after-s` (4200) or past their TTL are destroyed, each one a `sandbox.orphan.reaped` event plus an alert |
+| health | 60 s | one `max_tokens=1` request per endpoint of a Running batch (a sleeping endpoint that answers becomes warm again) and the idle-spin alert |
+| scan | 60 s | alerts for active hosts without a hostd heartbeat for 120 s and HF tokens expired or expiring within 14 days |
+
+Only one instance runs the duties: each claims a `service_lease` row (30 s, renewed every `--tick-s`); a standby takes over when the leader stops renewing. Every duty is idempotent and a new leader rebuilds its event-derived state from the log, so a restart resumes where the last one stopped. Without `providers.yaml` the reap and endpoint duties are off. In compose, reaping Docker sandboxes additionally needs the Docker socket and the adapter package in the image, neither of which the default `control` image has.
+
+While a batch runs, the driver holds dispatch whenever a self-deployed endpoint is sleeping or degraded (PRD FR-MOD-06.2): `incident.opened` `dispatch_paused` / `dispatch_resumed` in the batch's log, polled every 30 s and given up after 30 min, after which an endpoint that is still down fails the trial as a provider error.
+
+- `spleef service status`: the lease holder and the projected state of every batch.
+- `spleef service alerts [--kind orphan_sandbox]`: alerts in the `control` stream (orphan sandbox, quota near/exceeded, HF token expiring, frequent cold starts, lost heartbeat, idle endpoint) and the failed-duty notices.
+- `spleef service metrics --batch-id <id>`: trials per hour and sandbox start-latency p50/p95/max per carrier and role (NFR-04/06), computed from the batch's events.
+
 ## 6. Judge calibration and agreement
 
 The judge half of appendix C.5 (11.2/11.3), AC-09 and NFR-01 is a set of read-only
