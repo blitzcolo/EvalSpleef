@@ -1,7 +1,8 @@
 """Upstream forwarding: one endpoint speaks Chat Completions, with cold-start absorption.
 
-The gateway forwards as ``POST {api_base}/chat/completions``, or as ``POST {api_base}/messages``
-for a route whose protocol is ``anthropic_messages``. When the route has
+The gateway forwards as ``POST {api_base}/chat/completions``, as ``POST {api_base}/messages``
+for a route whose protocol is ``anthropic_messages``, or as ``POST {api_base}/responses`` for
+one whose protocol is ``responses``. When the route has
 ``cold_start_window_s > 0`` an HTTP 503 answer or a connect timeout is retried every
 ``state.cold_start_interval_s`` seconds until the window ends (TECH-DESIGN 6.3): the
 client sees a single slow request and the absorbed time is reported as
@@ -14,11 +15,11 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, assert_never
 
 import httpx
 
-from evalspleef.spi.model import UpstreamRoute
+from evalspleef.spi.model import UpstreamRoute, WireProtocol
 
 from . import tracing
 from .state import (
@@ -120,9 +121,15 @@ def chat_url(route: UpstreamRoute) -> str:
 
 def upstream_url(route: UpstreamRoute) -> str:
     """The URL a request to this route is posted to, by upstream protocol."""
-    if route.protocol == "anthropic_messages":
-        return f"{route.api_base.rstrip('/')}/messages"
-    return chat_url(route)
+    match route.protocol:
+        case "anthropic_messages":
+            return f"{route.api_base.rstrip('/')}/messages"
+        case "responses":
+            return f"{route.api_base.rstrip('/')}/responses"
+        case "chat_completions":
+            return chat_url(route)
+        case _:
+            assert_never(route.protocol)
 
 
 @dataclass(frozen=True)
@@ -384,9 +391,7 @@ async def open_upstream_stream(
                 response,
                 cold_start_ms=cold_start_ms,
                 lock_field=lock_field,
-                parse=parse_message_start
-                if route.protocol == "anthropic_messages"
-                else parse_data_line,
+                parse=_FIRST_CHUNK_PARSERS[route.protocol],
                 now=state.perf_now,
             )
 
@@ -403,6 +408,15 @@ def parse_message_start(line: str) -> dict[str, Any] | None:
     return message if isinstance(message, dict) else None
 
 
+def parse_response_created(line: str) -> dict[str, Any] | None:
+    """The ``response`` object of a Responses ``response.created`` data line, else ``None``."""
+    event = parse_data_line(line)
+    if event is None or event.get("type") != "response.created":
+        return None
+    response = event.get("response")
+    return response if isinstance(response, dict) else None
+
+
 def parse_data_line(line: str) -> dict[str, Any] | None:
     if not line.startswith("data: "):
         return None
@@ -414,3 +428,11 @@ def parse_data_line(line: str) -> dict[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+#: Per upstream protocol: the SSE line parser that finds the chunk the provider lock inspects.
+_FIRST_CHUNK_PARSERS: dict[WireProtocol, Callable[[str], dict[str, Any] | None]] = {
+    "chat_completions": parse_data_line,
+    "anthropic_messages": parse_message_start,
+    "responses": parse_response_created,
+}

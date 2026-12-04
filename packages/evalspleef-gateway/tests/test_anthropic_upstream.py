@@ -148,8 +148,7 @@ async def test_no_dropped_header_when_nothing_was_removed(state: GatewayState) -
 @pytest.mark.parametrize(
     "extra",
     [
-        {"tools": [{"type": "function", "function": {"name": "f"}}]},
-        {"tool_choice": "auto"},
+        {"tools": [{"type": "web_search"}]},
         {"response_format": {"type": "json_object"}},
         {"n": 2},
         {"logprobs": True},
@@ -158,8 +157,6 @@ async def test_no_dropped_header_when_nothing_was_removed(state: GatewayState) -
         {"frequency_penalty": 0.5},
         {"presence_penalty": 0.5},
         {"user": "u"},
-        {"messages": [{"role": "tool", "content": "x", "tool_call_id": "t"}]},
-        {"messages": [{"role": "assistant", "content": None, "tool_calls": [{"id": "t"}]}]},
         {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]},
     ],
 )
@@ -176,30 +173,100 @@ async def test_unsupported_fields_are_a_400_and_never_reach_the_upstream(
     assert seen == []
 
 
-async def test_anthropic_client_tools_are_rejected_in_its_own_envelope(
+async def test_anthropic_client_image_is_rejected_in_its_own_envelope(
     state: GatewayState,
 ) -> None:
     add_route(state, overrides=anthropic_route())
     seen: list[httpx.Request] = []
     secret = await issue(state)
-    body = {
-        "model": "ep_ep1",
-        "max_tokens": 32,
-        "messages": [{"role": "user", "content": "hi"}],
-        "tools": [{"name": "f", "input_schema": {"type": "object"}}],
-    }
+    image = {"type": "image", "source": {"type": "base64", "data": "AA"}}
+    body = {"model": "ep_ep1", "max_tokens": 32, "messages": [{"role": "user", "content": [image]}]}
     handler = recording(seen, lambda _: httpx.Response(200, json=anthropic_reply()))
     async with client_for(state, handler) as client:
         response = await client.post("/v1/messages", json=body, headers=auth(secret))
-        assert response.status_code == 400
-        assert response.json()["type"] == "error"
-        assert "tools" in response.json()["error"]["message"]
-        assert seen == []
+    assert response.status_code == 400
+    assert response.json()["type"] == "error"
+    assert seen == []
 
-        body.pop("tools")
-        ok = await client.post("/v1/messages", json=body, headers=auth(secret))
-    assert ok.status_code == 200
-    assert ok.json()["content"][0]["text"] == "verdict"
+
+TOOL = {"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}
+
+
+def tool_use_reply(_: int) -> httpx.Response:
+    reply = anthropic_reply() | {
+        "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a"}}
+        ],
+        "stop_reason": "tool_use",
+    }
+    return httpx.Response(200, json=reply)
+
+
+async def test_chat_tools_reach_the_upstream_and_tool_use_comes_back(state: GatewayState) -> None:
+    add_route(state, overrides=anthropic_route())
+    seen: list[httpx.Request] = []
+    body = CHAT | {"tools": [TOOL], "tool_choice": "required"}
+    response = await post(state, recording(seen, tool_use_reply), body)
+
+    assert response.status_code == 200
+    sent = json.loads(seen[0].content)
+    assert sent["tools"] == [{"name": "read_file", "input_schema": {"type": "object"}}]
+    assert sent["tool_choice"] == {"type": "any"}
+    (choice,) = response.json()["choices"]
+    assert choice["finish_reason"] == "tool_calls"
+    (call,) = choice["message"]["tool_calls"]
+    assert call["id"] == "toolu_1"
+    assert json.loads(call["function"]["arguments"]) == {"path": "a"}
+
+
+async def test_anthropic_client_tool_round_trip_through_an_anthropic_upstream(
+    state: GatewayState,
+) -> None:
+    add_route(state, overrides=anthropic_route())
+    seen: list[httpx.Request] = []
+    secret = await issue(state)
+    tools = [{"name": "read_file", "input_schema": {"type": "object"}}]
+    first = {
+        "model": "ep_ep1",
+        "max_tokens": 32,
+        "messages": [{"role": "user", "content": "open a"}],
+        "tools": tools,
+        "tool_choice": {"type": "tool", "name": "read_file"},
+    }
+    replies = [tool_use_reply, lambda _: httpx.Response(200, json=anthropic_reply())]
+    handler = recording(seen, lambda n: replies[n - 1](n))
+    async with client_for(state, handler) as client:
+        call = await client.post("/v1/messages", json=first, headers=auth(secret))
+        assert call.status_code == 200
+        assert call.json()["stop_reason"] == "tool_use"
+        (tool_use,) = call.json()["content"]
+        assert tool_use == {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "read_file",
+            "input": {"path": "a"},
+        }
+        second = first | {
+            "messages": [
+                *first["messages"],
+                {"role": "assistant", "content": [tool_use]},
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "A"}],
+                },
+            ]
+        }
+        answer = await client.post("/v1/messages", json=second, headers=auth(secret))
+
+    assert json.loads(seen[0].content)["tool_choice"] == {"type": "tool", "name": "read_file"}
+    assert json.loads(seen[1].content)["messages"][1:] == [
+        {"role": "assistant", "content": [tool_use]},
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "A"}],
+        },
+    ]
+    assert answer.json()["content"] == [{"type": "text", "text": "verdict"}]
 
 
 async def test_cache_write_then_read_is_priced_and_recorded(state: GatewayState) -> None:

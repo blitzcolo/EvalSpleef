@@ -2,13 +2,18 @@
 
 ``anthropic.py`` serves Anthropic clients on top of a chat upstream; this module goes the
 other way so a route with ``protocol: anthropic_messages`` can be called by any chat
-client. Only plain text exchanges (streamed or not) and JSON-schema structured output are translated. A field without a faithful Anthropic
-equivalent raises ``ValueError`` naming it instead of being dropped, so a caller never
-believes it got tool calling, JSON mode or a seed that the upstream did not honour.
+client. Text exchanges (streamed or not), JSON-schema structured output and function
+tools are translated: ``tools`` / ``tool_choice`` / ``parallel_tool_calls`` become
+Anthropic ``tools`` / ``tool_choice``, assistant ``tool_calls`` and ``tool`` messages
+become ``tool_use`` / ``tool_result`` blocks, and ``tool_use`` answers come back as chat
+``tool_calls``. A field without a faithful Anthropic equivalent (images, JSON mode, a
+seed, ``n``) raises ``ValueError`` naming it instead of being dropped, so a caller never
+believes it got something the upstream did not honour.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 CacheTtl = Literal["5m", "1h"]
@@ -27,22 +32,25 @@ _ALLOWED_KEYS = frozenset(
         "output_config",
         "thinking",
         "response_format",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
         # Consumed by the gateway: it only decides whether the final usage chunk is sent.
         "stream_options",
     }
 )
 _PASS_THROUGH_KEYS = ("temperature", "top_p", "output_config", "thinking")
 
-_FINISH_REASONS = {
-    "end_turn": "stop",
-    "stop_sequence": "stop",
-    "max_tokens": "length",
-    "refusal": "content_filter",
+
+#: The keys each chat message role may carry.
+_MESSAGE_KEYS: dict[str, frozenset[str]] = {
+    "system": frozenset({"role", "content"}),
+    "developer": frozenset({"role", "content"}),
+    "user": frozenset({"role", "content"}),
+    "assistant": frozenset({"role", "content", "tool_calls"}),
+    "tool": frozenset({"role", "content", "tool_call_id"}),
 }
-
-
-def _finish_reason(stop_reason: Any) -> str:
-    return _FINISH_REASONS.get(stop_reason, "stop") if isinstance(stop_reason, str) else "stop"
+_FUNCTION_KEYS = frozenset({"name", "description", "parameters", "strict"})
 
 
 def _unsupported(field: str) -> ValueError:
@@ -64,6 +72,116 @@ def _text_of(content: Any, where: str) -> str:
             parts.append(text)
         return "".join(parts)
     raise ValueError(f"{where} must be a string or a list of text parts")
+
+
+def _non_empty_str(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{what} must be a non-empty string")
+    return value
+
+
+def _tool_use_block(call: Any, where: str) -> dict[str, Any]:
+    """One chat ``tool_calls`` entry -> an Anthropic ``tool_use`` block."""
+    if not isinstance(call, dict) or call.get("type", "function") != "function":
+        raise _unsupported(f"{where} tool call that is not a function call")
+    function = call.get("function")
+    if not isinstance(function, dict):
+        raise ValueError(f"{where} tool call has no function")
+    call_id = _non_empty_str(call.get("id"), f"{where} tool call id")
+    arguments = function.get("arguments")
+    try:
+        tool_input = json.loads(arguments) if arguments else {}
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{where} tool call {call_id} arguments are not JSON") from exc
+    if not isinstance(tool_input, dict):
+        raise ValueError(f"{where} tool call {call_id} arguments must be a JSON object")
+    return {
+        "type": "tool_use",
+        "id": call_id,
+        "name": _non_empty_str(function.get("name"), f"{where} tool call name"),
+        "input": tool_input,
+    }
+
+
+def _assistant_content(message: dict[str, Any], where: str) -> str | list[dict[str, Any]]:
+    tool_calls = message.get("tool_calls")
+    content = message.get("content")
+    if not tool_calls:
+        return _text_of(content, where)
+    if not isinstance(tool_calls, list):
+        raise ValueError(f"{where}.tool_calls must be a list")
+    text = "" if content is None else _text_of(content, where)
+    blocks = [{"type": "text", "text": text}] if text else []
+    return blocks + [_tool_use_block(call, where) for call in tool_calls]
+
+
+def _tool_result_block(message: dict[str, Any], where: str) -> dict[str, Any]:
+    return {
+        "type": "tool_result",
+        "tool_use_id": _non_empty_str(message.get("tool_call_id"), f"{where}.tool_call_id"),
+        "content": _text_of(message.get("content"), where),
+    }
+
+
+def _blocks(content: str | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"type": "text", "text": content}] if isinstance(content, str) else content
+
+
+def _append(messages: list[dict[str, Any]], role: str, content: str | list[dict[str, Any]]) -> None:
+    """Append a turn; a turn with the same role as the last one is merged into it.
+
+    Several ``tool`` messages answering one assistant turn (and a user message after them)
+    must arrive as a single Anthropic user turn whose ``tool_result`` blocks come first.
+    """
+    if messages and messages[-1]["role"] == role:
+        messages[-1]["content"] = _blocks(messages[-1]["content"]) + _blocks(content)
+    else:
+        messages.append({"role": role, "content": content})
+
+
+def _anthropic_tool(tool: Any, where: str) -> dict[str, Any]:
+    if not isinstance(tool, dict) or tool.get("type") != "function":
+        kind = tool.get("type") if isinstance(tool, dict) else type(tool).__name__
+        raise _unsupported(f"{where} of type {kind!r}")
+    function = tool.get("function")
+    if not isinstance(function, dict):
+        raise ValueError(f"{where}.function must be an object")
+    for key in function:
+        if key not in _FUNCTION_KEYS:
+            raise _unsupported(f"{where}.function.{key}")
+    parameters = function.get("parameters")
+    out: dict[str, Any] = {
+        "name": _non_empty_str(function.get("name"), f"{where}.function.name"),
+        "input_schema": parameters
+        if isinstance(parameters, dict)
+        else {"type": "object", "properties": {}},
+    }
+    if isinstance(function.get("description"), str):
+        out["description"] = function["description"]
+    if isinstance(function.get("strict"), bool):
+        out["strict"] = function["strict"]
+    return out
+
+
+def _anthropic_tool_choice(choice: Any, parallel_tool_calls: Any) -> dict[str, Any] | None:
+    """Chat ``tool_choice`` -> Anthropic: auto/none, required -> any, a function -> tool."""
+    out: dict[str, Any] | None
+    match choice:
+        case None:
+            out = None
+        case "auto" | "none":
+            out = {"type": choice}
+        case "required":
+            out = {"type": "any"}
+        case {"type": "function", "function": {"name": str(name)}} if name:
+            out = {"type": "tool", "name": name}
+        case _:
+            raise _unsupported(f"tool_choice {choice!r}")
+    if parallel_tool_calls is False:
+        out = out or {"type": "auto"}
+        if out["type"] != "none":
+            out["disable_parallel_tool_use"] = True
+    return out
 
 
 def chat_request_to_anthropic(
@@ -95,16 +213,21 @@ def chat_request_to_anthropic(
         if not isinstance(message, dict):
             raise ValueError(f"{where} must be an object")
         role = message.get("role")
-        for key in message:
-            if key not in ("role", "content"):
-                raise _unsupported(f"{where}.{key}")
-        text = _text_of(message.get("content"), where)
-        if role in ("system", "developer"):
-            system.append(text)
-        elif role in ("user", "assistant"):
-            messages.append({"role": role, "content": text})
-        else:
+        allowed = _MESSAGE_KEYS.get(role) if isinstance(role, str) else None
+        if allowed is None:
             raise _unsupported(f"{where} role {role!r}")
+        for key in message:
+            if key not in allowed:
+                raise _unsupported(f"{where}.{key}")
+        match role:
+            case "system" | "developer":
+                system.append(_text_of(message.get("content"), where))
+            case "user":
+                _append(messages, "user", _text_of(message.get("content"), where))
+            case "assistant":
+                _append(messages, "assistant", _assistant_content(message, where))
+            case "tool":
+                _append(messages, "user", [_tool_result_block(message, where)])
 
     request: dict[str, Any] = {
         "model": body.get("model"),
@@ -119,6 +242,14 @@ def chat_request_to_anthropic(
     for key in _PASS_THROUGH_KEYS:
         if key in body and body[key] is not None:
             request[key] = body[key]
+    tools = body.get("tools")
+    if tools is not None and not isinstance(tools, list):
+        raise ValueError("tools must be a list")
+    if tools:
+        request["tools"] = [_anthropic_tool(tool, f"tools[{i}]") for i, tool in enumerate(tools)]
+    tool_choice = _anthropic_tool_choice(body.get("tool_choice"), body.get("parallel_tool_calls"))
+    if tool_choice is not None:
+        request["tool_choice"] = tool_choice
     schema = _json_schema_of(body.get("response_format"))
     if schema is not None:
         # Merge into output_config so route defaults such as ``effort`` survive. The OpenAI
@@ -155,147 +286,3 @@ def _json_schema_of(response_format: Any) -> Any:
     if not isinstance(schema, dict):
         raise ValueError("response_format.json_schema.schema is required")
     return schema
-
-
-def _count(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-
-def anthropic_usage_to_chat(raw_usage: Any) -> dict[str, Any]:
-    """Anthropic usage -> chat usage.
-
-    ``prompt_tokens`` counts every input token including cache writes and reads, because
-    Anthropic's ``input_tokens`` is only the uncached remainder. Reads are reported in
-    ``prompt_tokens_details.cached_tokens``; writes in the non-standard
-    ``cache_creation_input_tokens`` so the gateway can price them.
-    """
-    usage_in: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
-    cache_write = _count(usage_in.get("cache_creation_input_tokens"))
-    cache_read = _count(usage_in.get("cache_read_input_tokens"))
-    prompt = _count(usage_in.get("input_tokens")) + cache_write + cache_read
-    completion = _count(usage_in.get("output_tokens"))
-    usage: dict[str, Any] = {
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt + completion,
-        "prompt_tokens_details": {"cached_tokens": cache_read},
-        "cache_creation_input_tokens": cache_write,
-    }
-    details = usage_in.get("output_tokens_details")
-    if isinstance(details, dict) and isinstance(details.get("thinking_tokens"), int):
-        usage["completion_tokens_details"] = {"reasoning_tokens": details["thinking_tokens"]}
-    return usage
-
-
-def anthropic_response_to_chat(resp: dict[str, Any]) -> dict[str, Any]:
-    """Anthropic Messages response -> Chat Completions response (thinking blocks dropped)."""
-    blocks = resp.get("content")
-    text = "".join(
-        block["text"]
-        for block in (blocks if isinstance(blocks, list) else [])
-        if isinstance(block, dict)
-        and block.get("type") == "text"
-        and isinstance(block.get("text"), str)
-    )
-    usage = anthropic_usage_to_chat(resp.get("usage"))
-    stop_reason = resp.get("stop_reason")
-    return {
-        "id": resp.get("id", ""),
-        "object": "chat.completion",
-        "created": 0,
-        "model": resp.get("model", ""),
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": text},
-                "finish_reason": _finish_reason(stop_reason),
-            }
-        ],
-        "usage": usage,
-    }
-
-
-class AnthropicToChatStream:
-    """Anthropic Messages SSE events -> Chat Completions chunks.
-
-    ``feed(event)`` takes one decoded ``data:`` payload and returns the chat chunks it
-    yields; ``finish()`` returns the closing usage-only chunk. Text deltas become
-    ``delta.content`` and thinking deltas ``delta.reasoning_content``. ``usage`` holds the
-    cumulative usage in chat shape (``message_start`` merged with the later
-    ``message_delta``), and ``error`` is set when the upstream sent an ``error`` event.
-    """
-
-    def __init__(self, *, include_usage: bool) -> None:
-        self.include_usage = include_usage
-        self.usage: dict[str, Any] | None = None
-        self.error: tuple[str, str] | None = None
-        self._id = ""
-        self._model = ""
-        self._start_usage: dict[str, Any] = {}
-        self._delta_usage: dict[str, Any] = {}
-
-    def _chunk(
-        self, choices: list[dict[str, Any]], usage: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        chunk: dict[str, Any] = {
-            "id": self._id,
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": self._model,
-            "choices": choices,
-        }
-        if usage is not None:
-            chunk["usage"] = usage
-        return chunk
-
-    def _delta(self, delta: dict[str, Any], finish_reason: str | None = None) -> dict[str, Any]:
-        return self._chunk([{"index": 0, "delta": delta, "finish_reason": finish_reason}])
-
-    def _refresh_usage(self) -> None:
-        merged = {
-            **self._start_usage,
-            **{k: v for k, v in self._delta_usage.items() if v is not None},
-        }
-        self.usage = anthropic_usage_to_chat(merged)
-
-    def feed(self, event: dict[str, Any]) -> list[dict[str, Any]]:
-        kind = event.get("type")
-        if kind == "message_start":
-            message = event.get("message")
-            message = message if isinstance(message, dict) else {}
-            self._id = str(message.get("id", ""))
-            self._model = str(message.get("model", ""))
-            usage = message.get("usage")
-            self._start_usage = usage if isinstance(usage, dict) else {}
-            self._refresh_usage()
-            return [self._delta({"role": "assistant", "content": ""})]
-        if kind == "content_block_delta":
-            delta = event.get("delta")
-            if not isinstance(delta, dict):
-                return []
-            if delta.get("type") == "text_delta" and delta.get("text"):
-                return [self._delta({"content": delta["text"]})]
-            if delta.get("type") == "thinking_delta" and delta.get("thinking"):
-                return [self._delta({"reasoning_content": delta["thinking"]})]
-            return []
-        if kind == "message_delta":
-            usage = event.get("usage")
-            if isinstance(usage, dict):
-                self._delta_usage = usage
-                self._refresh_usage()
-            delta = event.get("delta")
-            stop_reason = delta.get("stop_reason") if isinstance(delta, dict) else None
-            return [self._delta({}, _finish_reason(stop_reason))]
-        if kind == "error":
-            error = event.get("error")
-            error = error if isinstance(error, dict) else {}
-            self.error = (
-                str(error.get("type", "api_error")),
-                str(error.get("message", "upstream error")),
-            )
-        return []
-
-    def finish(self) -> list[dict[str, Any]]:
-        if self.include_usage and self.usage is not None:
-            return [self._chunk([], usage=self.usage)]
-        return []

@@ -1,8 +1,10 @@
 """Public data plane: trial-key auth, budget enforcement and protocol endpoints.
 
 Exposes OpenAI Chat Completions, OpenAI Responses and Anthropic Messages on the public
-route names ``ep_<endpoint_id>`` while upstream endpoints speak Chat Completions, or
-Anthropic Messages for routes declaring ``anthropic_messages`` (TECH-DESIGN 6.3, FR-MOD-07). Every response carries ``x-spleef-gateway-version``; usage
+route names ``ep_<endpoint_id>`` while upstream endpoints speak Chat Completions, Anthropic
+Messages or OpenAI Responses, as each route declares (TECH-DESIGN 6.3, FR-MOD-07). Requests
+and answers pass through the chat shape in between (``protocols.upstream``), which is where
+usage is metered. Every response carries ``x-spleef-gateway-version``; usage
 is recorded per request and charged against the trial key's budget.
 """
 
@@ -24,18 +26,16 @@ from evalspleef.spi.gateway import COST_HEADER, ENDPOINT_MISMATCH, UsageRecord
 from . import tracing
 from .perf import RequestTimer, RequestTiming
 from .protocols import (
-    AnthropicToChatStream,
     ChatToAnthropicStream,
     ChatToResponsesStream,
     anthropic_error_envelope,
     anthropic_request_to_chat,
-    anthropic_response_to_chat,
-    chat_request_to_anthropic,
     chat_response_to_anthropic,
     chat_response_to_responses,
     openai_error_envelope,
     responses_request_to_chat,
 )
+from .protocols.upstream import UpstreamStream, chat_to_upstream, upstream_stream, upstream_to_chat
 from .proxy import (
     OpenedStream,
     UpstreamCredentialError,
@@ -425,15 +425,6 @@ async def _handle(
     if isinstance(resolved, Response):
         return resolved
     model, entry = resolved
-    if entry.route.protocol not in ("chat_completions", "anthropic_messages"):
-        return _error_response(
-            flavor,
-            502,
-            "unsupported_upstream_protocol",
-            f"route {model!r} declares upstream protocol {entry.route.protocol!r};"
-            " only chat_completions and anthropic_messages upstreams can be forwarded",
-        )
-
     round_ = _round_of(request)
     tracing.record_request_outcome(
         trace.get_current_span(),
@@ -539,11 +530,12 @@ async def _forward(
         del upstream_body[name]
     dropped_headers = {DROPPED_PARAMS_HEADER: ",".join(dropped)} if dropped else {}
     anthropic_upstream = route.protocol == "anthropic_messages"
-    if anthropic_upstream:
-        try:
-            upstream_body = chat_request_to_anthropic(upstream_body, cache_ttl=controls.cache_ttl)
-        except ValueError as exc:
-            return _error_response(flavor, 400, "invalid_request", str(exc))
+    try:
+        upstream_body = chat_to_upstream(
+            route.protocol, upstream_body, cache_ttl=controls.cache_ttl
+        )
+    except ValueError as exc:
+        return _error_response(flavor, 400, "invalid_request", str(exc))
     started_at = state.clock.now()
     if upstream_body.get("stream"):
         return await _forward_stream(
@@ -577,9 +569,7 @@ async def _forward(
     except ValueError:
         payload = {}
     chat_payload = (
-        anthropic_response_to_chat(payload)
-        if anthropic_upstream and upstream.status_code == 200
-        else payload
+        upstream_to_chat(route.protocol, payload) if upstream.status_code == 200 else payload
     )
 
     if upstream.status_code == 200 and provider_lock_mismatch(entry.route, payload):
@@ -741,18 +731,23 @@ async def _forward_stream(
             flavor, 502, "endpoint_mismatch", "upstream response violates the provider lock"
         )
 
-    if entry.route.protocol == "anthropic_messages":
-        return _anthropic_upstream_stream(
+    # The Anthropic and Responses client converters read the usage chunk, so they always get it.
+    translator = upstream_stream(
+        entry.route.protocol,
+        include_usage=include_usage or flavor == "anthropic_messages" or responses,
+    )
+    if translator is not None:
+        return _translated_upstream_stream(
             state,
             key,
             entry,
             opened,
+            translator,
             model,
             round_,
             started_at,
             flavor=flavor,
             responses=responses,
-            include_usage=include_usage,
             extra_headers=extra_headers,
             timer=timer,
         )
@@ -902,26 +897,22 @@ def _passthrough_stream(
     )
 
 
-def _anthropic_upstream_stream(
+def _translated_upstream_stream(
     state: GatewayState,
     key: StoredKey,
     entry: RouteEntry,
     opened: OpenedStream,
+    upstream: UpstreamStream,
     model: str,
     round_: int,
     started_at: float,
     *,
     flavor: Flavor,
     responses: bool,
-    include_usage: bool,
     extra_headers: dict[str, str],
     timer: RequestTimer,
 ) -> StreamingResponse:
-    """Anthropic Messages SSE upstream -> chat chunks -> the client's own streaming protocol."""
-    # The Anthropic and Responses converters read the usage chunk, so they always get it.
-    upstream = AnthropicToChatStream(
-        include_usage=include_usage or flavor == "anthropic_messages" or responses
-    )
+    """Anthropic or Responses SSE upstream -> chat chunks -> the client's streaming protocol."""
     client_converter: ChatToAnthropicStream | ChatToResponsesStream | None
     kind: Literal["chat", "anthropic_messages", "responses"]
     if responses:

@@ -83,8 +83,6 @@ def test_native_keys_and_sampling_are_forwarded_untouched() -> None:
 @pytest.mark.parametrize(
     "field",
     [
-        "tools",
-        "tool_choice",
         "logprobs",
         "logit_bias",
         "seed",
@@ -95,7 +93,7 @@ def test_native_keys_and_sampling_are_forwarded_untouched() -> None:
 )
 def test_fields_without_an_anthropic_equivalent_are_rejected_by_name(field: str) -> None:
     with pytest.raises(ValueError, match=field):
-        chat_request_to_anthropic(_chat(**{field: [1] if field == "tools" else True}))
+        chat_request_to_anthropic(_chat(**{field: True}))
 
 
 def test_stream_flag_asks_for_a_streamed_reply_and_stream_options_are_consumed() -> None:
@@ -165,12 +163,12 @@ def test_n_other_than_one_is_rejected_but_one_is_fine() -> None:
 @pytest.mark.parametrize(
     "message",
     [
-        {"role": "tool", "content": "x", "tool_call_id": "t"},
-        {"role": "assistant", "content": None, "tool_calls": [{"id": "t"}]},
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "u"}}]},
+        {"role": "function", "content": "x", "name": "f"},
+        {"role": "user", "content": "x", "name": "alice"},
     ],
 )
-def test_tool_and_non_text_messages_are_rejected(message: dict[str, Any]) -> None:
+def test_images_and_legacy_message_shapes_are_rejected(message: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="not supported"):
         chat_request_to_anthropic(_chat(messages=[message]))
 

@@ -2,9 +2,11 @@
 
 Model gateway (TECH-DESIGN 6.3, PRD FR-MOD-07): the only door between shells/judges and
 model endpoints. It exposes OpenAI Chat Completions, OpenAI Responses and Anthropic
-Messages on public route names `ep_<endpoint_id>` while every upstream endpoint is
-spoken to as Chat Completions. The pure protocol translators live in `protocols/` and
-are not touched by the HTTP layer.
+Messages on public route names `ep_<endpoint_id>`; each route's upstream speaks Chat
+Completions, Anthropic Messages or OpenAI Responses (`protocol` on the route). Requests
+and answers pass through the chat shape in between, where usage is metered. The pure
+protocol translators live in `protocols/` (`protocols/upstream.py` picks the one for a
+route) and are not touched by the HTTP layer.
 
 ## What it enforces
 
@@ -63,15 +65,40 @@ Structured output: `response_format: {"type": "json_schema", ...}` becomes
 `output_config` the route defaults supply (for example `effort`). The OpenAI `name` and
 `strict` have no Anthropic equivalent and are dropped. `json_object` and other types are a 400.
 
-Limits: plain text only. Tools, tool messages, images, `n > 1`, `logprobs`, `logit_bias`,
-`seed`, penalties and `user` are rejected with a 400 naming the field instead of being dropped.
+Tool calling: function `tools` become Anthropic tools (`parameters` -> `input_schema`,
+`strict` kept); `tool_choice` `auto` / `none` / `required` / a named function become
+`auto` / `none` / `any` / `tool`, and `parallel_tool_calls: false` sets
+`disable_parallel_tool_use`. Assistant `tool_calls` become `tool_use` blocks and `tool`
+messages `tool_result` blocks (consecutive tool results and a following user message merge
+into one user turn). `tool_use` answers come back as `tool_calls` with `finish_reason`
+`tool_calls`; streamed, a `tool_use` block start becomes a tool-call delta with index, id and
+name, and each `input_json_delta` an arguments fragment (these count as generated text for
+TTFT). Anthropic clients (`/v1/messages`) with tools therefore work on this upstream too.
+
+Limits: images, `n > 1`, `logprobs`, `logit_bias`, `seed`, penalties, `user`, non-function
+tools and `json_object` are rejected with a 400 naming the field instead of being dropped.
+
+## OpenAI Responses upstream
+
+A route with `protocol: responses` is called as `POST {api_base}/responses` with the usual
+Bearer (or `api_key_header`) credential. Chat requests become `input` items (messages,
+`function_call`, `function_call_output`), flat function `tools`, `tool_choice`,
+`max_output_tokens`, `text.format` (from `response_format`) and `reasoning.effort` (from
+`reasoning_effort`); answers come back with text, `tool_calls` and the mapped
+`finish_reason` (`incomplete` -> `length` or `content_filter`). Streaming converts
+`response.output_text.delta`, `response.output_item.added` (function calls) and
+`response.function_call_arguments.delta` to chat chunks and reads usage from
+`response.completed`. Usage keeps input, output, cached and reasoning tokens (reasoning is
+inside `output_tokens`, so it is priced once). Responses and Anthropic clients reach it
+through the same chat shape. `seed`, `stop`, `n > 1`, penalties, logprobs, images and
+non-function tools are a 400 naming the field.
 
 ## Layout
 
 | Module | Purpose |
 | --- | --- |
 | `state.py` | `GatewayState` shared by both apps: routes, prices, key/usage stores, events, per-key accounting locks, clock, upstream client. |
-| `proxy.py` | Upstream forwarding as Chat Completions: default params (`max_tokens` ceiling, `stream_options.include_usage=true`), cold-start retry loop, provider-lock check, `OpenedStream` peeking. |
+| `proxy.py` | Upstream forwarding to `/chat/completions`, `/messages` or `/responses` by route protocol: default params (`max_tokens` ceiling, `stream_options.include_usage=true`), cold-start retry loop, provider-lock check, `OpenedStream` peeking. |
 | `data_app.py` | `create_data_app(state)`: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/models`, `/healthz`; auth, admission, usage recording, `x-spleef-gateway-version` on every response. |
 | `admin_app.py` | `create_admin_app(state, admin_token)`: routes/prices/keys/usage/events/version under `/admin`, bearer-token only. |
 | `admin_client.py` | `InProcessGatewayAdmin` and `HttpGatewayAdmin`, both implementing the SPI `GatewayAdmin`. |

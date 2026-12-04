@@ -365,3 +365,74 @@ async def test_other_response_formats_are_a_400_before_the_upstream(
     assert response.status_code == 400
     assert "response_format" in response.json()["error"]["message"]
     assert seen == []
+
+
+TOOL_STREAM = sse(
+    message_start({"input_tokens": 12}),
+    {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {}},
+    },
+    delta(0, "input_json_delta", partial_json='{"path":'),
+    delta(0, "input_json_delta", partial_json=' "a.txt"}'),
+    {"type": "content_block_stop", "index": 0},
+    message_delta({"output_tokens": 9}, stop_reason="tool_use"),
+    STOP,
+)
+TOOLS_BODY = {
+    "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {}}}],
+    "tool_choice": "auto",
+}
+
+
+async def test_streamed_tool_use_becomes_chat_tool_call_deltas(state: GatewayState) -> None:
+    add_route(state, overrides=anthropic_route())
+    response, seen = await stream_chat(state, TOOL_STREAM, STREAM_CHAT | TOOLS_BODY)
+
+    assert json.loads(seen[0].content)["tool_choice"] == {"type": "auto"}
+    deltas = [c["choices"][0]["delta"] for c in chunks_of(response) if c["choices"]]
+    calls = [call for d in deltas for call in d.get("tool_calls", [])]
+    assert calls[0] == {
+        "index": 0,
+        "id": "toolu_1",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": ""},
+    }
+    assert "".join(c["function"]["arguments"] for c in calls) == '{"path": "a.txt"}'
+    assert {c["index"] for c in calls} == {0}
+    finals = [c["choices"][0]["finish_reason"] for c in chunks_of(response) if c["choices"]]
+    assert finals[-1] == "tool_calls"
+    (record,) = await state.usage_for("trial-ep1")
+    assert record.output_tokens == 9
+    # The turn has no text at all: TTFT exists only because tool-call deltas count.
+    assert record.ttft_ms is not None
+
+
+async def test_anthropic_client_streams_tool_use_through_an_anthropic_upstream(
+    state: GatewayState,
+) -> None:
+    add_route(state, overrides=anthropic_route())
+    secret = await issue(state)
+    body = {
+        "model": "ep_ep1",
+        "max_tokens": 32,
+        "stream": True,
+        "messages": [{"role": "user", "content": "open a.txt"}],
+        "tools": [{"name": "read_file", "input_schema": {"type": "object"}}],
+    }
+    handler = recording([], lambda _: httpx.Response(200, content=TOOL_STREAM))
+    async with client_for(state, handler) as client:
+        response = await client.post("/v1/messages", json=body, headers=auth(secret))
+
+    events = [
+        json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")
+    ]
+    starts = [e["content_block"] for e in events if e["type"] == "content_block_start"]
+    assert starts == [{"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {}}]
+    partial = "".join(
+        e["delta"]["partial_json"] for e in events if e["type"] == "content_block_delta"
+    )
+    assert json.loads(partial) == {"path": "a.txt"}
+    (stop,) = [e for e in events if e["type"] == "message_delta"]
+    assert stop["delta"]["stop_reason"] == "tool_use"
