@@ -434,9 +434,9 @@ class OpenAICompatibleProvider(ModelEndpointProvider):
             await asyncio.sleep(min(self._wake_retry_interval_s, remaining))
 
     async def teardown(self, handle: EndpointHandle, mode: TeardownMode) -> None:
-        """External endpoints are only deregistered, never shut down."""
-        del mode
-        handle.state = EndpointState.RETIRED
+        """External endpoints are never shut down: sleep keeps them, terminate deregisters them."""
+        if mode == "terminate":
+            handle.state = EndpointState.RETIRED
 
     def upstream(self, handle: EndpointHandle) -> UpstreamRoute:
         if handle.base_url is None:

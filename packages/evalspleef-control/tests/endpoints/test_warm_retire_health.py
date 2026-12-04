@@ -231,16 +231,36 @@ async def test_api_retire_sleeps_then_terminates_and_drops_the_route(
     await world.assert_row_matches_log(endpoint_id)
 
 
-async def test_external_endpoints_are_only_deregistered(
+async def test_external_sleep_keeps_the_endpoint_for_the_next_batch(
     make_world: MakeWorld, spec_factory: SpecFactory
 ) -> None:
     world = await make_world(mode="external")
     endpoint_id = await ready_endpoint(world, spec_factory())
 
-    retired = await world.manager.retire(endpoint_id, "sleep")
+    slept = await world.manager.retire(endpoint_id, "sleep")
+    assert slept.state is EndpointState.SLEEPING
+    assert public_name(endpoint_id) in world.admin.routes
 
+    warmed = await world.manager.warm([endpoint_id], 1)  # the next batch warms it again
+    assert warmed[endpoint_id].state is EndpointState.WARM
+    await world.assert_row_matches_log(endpoint_id)
+
+
+async def test_external_terminate_deregisters_and_registering_again_is_refused(
+    make_world: MakeWorld, spec_factory: SpecFactory
+) -> None:
+    world = await make_world(mode="external")
+    spec = spec_factory()
+    endpoint_id = await ready_endpoint(world, spec)
+
+    retired = await world.manager.retire(endpoint_id, "terminate")
     assert retired.state is EndpointState.RETIRED
     assert public_name(endpoint_id) not in world.admin.routes
+
+    events_before = len(await world.events_in())
+    with pytest.raises(InvalidTransition, match="new spec_version"):
+        await world.manager.register(spec)
+    assert len(await world.events_in()) == events_before
 
 
 async def test_assisted_terminate_is_confirmed_by_the_endpoint_going_away(

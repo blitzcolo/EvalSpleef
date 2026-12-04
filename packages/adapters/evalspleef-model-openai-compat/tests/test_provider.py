@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Callable
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 import pytest
@@ -286,15 +286,25 @@ async def test_wake_retries_connection_failures_until_timeout() -> None:
     assert attempts >= 2
 
 
-@pytest.mark.parametrize("mode", ["sleep", "terminate"])
-async def test_teardown_marks_retired(mode: Literal["sleep", "terminate"]) -> None:
+async def test_teardown_terminate_marks_retired() -> None:
     provider = make_provider()
     handle = await deploy(provider, make_spec())
 
-    await provider.teardown(handle, mode)
+    await provider.teardown(handle, "terminate")
 
     assert handle.state is EndpointState.RETIRED
     assert await provider.status(handle) is EndpointState.RETIRED
+
+
+async def test_teardown_sleep_keeps_the_endpoint_usable() -> None:
+    provider = make_provider()
+    handle = await deploy(provider, make_spec())
+    before = handle.state
+
+    await provider.teardown(handle, "sleep")
+
+    assert handle.state is before
+    assert await provider.status(handle) is not EndpointState.RETIRED
 
 
 # -- upstream ------------------------------------------------------------------

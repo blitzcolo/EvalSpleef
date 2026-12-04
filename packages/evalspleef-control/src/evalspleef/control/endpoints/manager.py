@@ -353,10 +353,16 @@ class EndpointManager:
         """validate -> HF resolve/preflight/mirror -> plan -> deploy (TECH-DESIGN 6.2).
 
         Registering the same ``slug@spec_version`` again returns the existing endpoint unless it
-        was REJECTED, in which case the checks run again (the cause may have been fixed).
+        was REJECTED, in which case the checks run again (the cause may have been fixed). A
+        RETIRED endpoint is final and its id is derived from the spec, so it is refused.
         """
         endpoint_id = make_endpoint_id(spec)
         existing = await self._endpoints.get(endpoint_id)
+        if existing is not None and existing.state == S.RETIRED.value:
+            raise InvalidTransition(
+                f"endpoint {endpoint_id} is retired, which is final; register "
+                f"{spec.slug} under a new spec_version to use it again"
+            )
         if existing is not None and existing.state != S.REJECTED.value:
             return await self.get(endpoint_id)
         provider = self._providers.model_provider(spec.deployment.account)
@@ -882,8 +888,8 @@ class EndpointManager:
     async def _finish_retire(
         self, handle: EndpointHandle, policy: TeardownMode, *, batch_id: str | None = None
     ) -> None:
-        external = self._provider(handle).management_mode is ManagementMode.EXTERNAL
-        final = S.RETIRED if policy == "terminate" or external else S.SLEEPING
+        # External endpoints hold no resources, so sleep keeps them registered for the next batch.
+        final = S.RETIRED if policy == "terminate" else S.SLEEPING
         engine_log = handle.observed.pop("engine_log", None)
         await self._transition(
             handle,
