@@ -260,8 +260,10 @@ class LeaseManager:
         lease_id = f"lse_{self._new_id()}"
         try:
             spec = self._build_spec(request, lease_id, provider)
+            requested = self._now()
             # Quota exhaustion is capacity pressure, not a failure: wait, then retry.
             sandbox, waited_s = await self._create_with_quota_wait(provider, spec, request)
+            start_s = max((self._now() - requested).total_seconds() - waited_s, 0.0)
         except (CapabilityNotSupported, PolicyNotEnforceable) as exc:
             await self._emit(
                 EventType.PROVIDER_CAPABILITY_REJECT,
@@ -315,6 +317,8 @@ class LeaseManager:
                 "template_digest": spec.template.digest,
                 "ttl_s": leased.ttl_s,
                 "guest": leased.guest,
+                # Request to running sandbox without quota waiting (PRD NFR-06).
+                "start_s": round(start_s, 3),
             }
             if waited_s > 0:
                 # Carrier queuing time, kept out of the trial wall clock (PRD FR-FLOW-06).

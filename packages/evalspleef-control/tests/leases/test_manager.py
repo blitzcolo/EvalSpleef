@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
-from evalspleef.control.leases import LeaseInvariantError
+from evalspleef.control.leases import LeaseInvariantError, LeaseManager
 from evalspleef.core.events import EventType
 from evalspleef.spi.caps import NetMode, OSFamily
 from evalspleef.spi.errors import CapabilityNotSupported, PolicyNotEnforceable, QuotaExceeded
@@ -24,6 +26,8 @@ from evalspleef.testing.mock_sandbox import (
     MockSandboxProvider,
     default_capabilities,
 )
+
+from .conftest import Providers
 
 BATCH = "2026-11-b1"
 TRIAL = "web-001.alpha.terminus.e1.t01"
@@ -467,3 +471,26 @@ async def test_reaper_loop_reaps_every_interval_until_stopped(env, request_for) 
 
     assert ticks.requested[0] == 600.0
     assert mock_sandbox(orphan.sandbox).destroyed
+
+
+async def test_the_provisioned_event_records_the_carrier_start_latency(
+    env: Any, request_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create = env.provider.create
+
+    async def slow_create(spec: Any) -> Any:
+        env.clock.advance(2.5)  # the carrier takes 2.5 s to bring the sandbox up
+        return await create(spec)
+
+    monkeypatch.setattr(env.provider, "create", slow_create)
+    manager = LeaseManager(
+        Providers({"docker-a": env.provider}),
+        env.leases,
+        env.events,
+        now=lambda: datetime.fromtimestamp(env.clock.now(), UTC),
+    )
+
+    await manager.provision(request_for())
+
+    (provisioned,) = await env.events_of(EventType.SANDBOX_PROVISIONED)
+    assert provisioned.payload["start_s"] == 2.5
