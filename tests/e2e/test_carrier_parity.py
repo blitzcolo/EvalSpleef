@@ -4,9 +4,10 @@ One batch definition (the example batch.yaml, verbatim: 3 packs x 2 fake models 
 epochs) runs through the real ``spleef`` CLI twice, each time with its own gateway
 process, result store and event log. Only providers.yaml differs: the first run routes
 Linux sandboxes to the local Docker engine, the second to Apple's ``container`` runtime
-(one lightweight VM per sandbox). Both runs boot the same pack images, pinned by the same
-OCI index digest: each Docker image is exported as an OCI archive and loaded into the
-Apple image store, and one generated template registry serves both runs.
+(one lightweight VM per sandbox). Each carrier boots its own build of every pack's
+environment, made from the same Dockerfile by ``spleef templates build`` into one
+template registry; ``spleef templates check`` must find the two builds' fingerprints
+equal before either run starts (TECH-DESIGN 7.6).
 
 The scenario asserts that every pack grades the same on both carriers (tier, decision
 rule, penalty and its breakdown), that each trial row's carrier and recorded execution
@@ -29,6 +30,7 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -42,6 +44,7 @@ from evalspleef.core.models import parse_trial_id
 from evalspleef.core.state import IllegalTransition, TrialMachine
 
 REPO = Path(__file__).resolve().parents[2]
+SPLEEF_BIN = Path(sys.executable).with_name("spleef")  # as conftest resolves it
 TASK_IDS = ("logic-001", "data-001", "debug-001")
 AC03_REPORTS = REPO / ".reports" / "e2e-ac03"
 BATCH_ID = "2026-11-b1"
@@ -106,48 +109,67 @@ def _container_ids(cli: str) -> set[str]:
     return {str((entry.get("configuration") or {}).get("id")) for entry in listing}
 
 
-# -- pack images, pinned once and loaded into both image stores ----------------------
+# -- pack templates, built on each carrier by the Template Builder -------------------
 
 
 @dataclass(frozen=True)
 class PinnedImage:
     task_id: str
-    source_tag: str  # the Docker tag scripts/build_templates.py produced
-    tag: str  # the tag both carriers boot
-    docker_id: str  # Docker's image id: the OCI index digest (containerd image store)
-    apple_digest: str  # the index digest the Apple image store reports after loading
+    tag: str  # the tag both carriers built
+    docker_id: str  # the docker build's image id (the registry baseline)
+    apple_digest: str  # the apple-container build's index digest
+
+
+@pytest.fixture(scope="module")
+def parity_registry(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The template registry both runs read; ``pinned_images`` fills it."""
+    return tmp_path_factory.mktemp("ac03-registry") / "registry.json"
 
 
 @pytest.fixture(scope="module")
 def pinned_images(
-    docker_ready: None, container_cli: str, tmp_path_factory: pytest.TempPathFactory
+    docker_ready: None, container_cli: str, parity_registry: Path
 ) -> Iterator[dict[str, PinnedImage]]:
-    """Each pack image under a ``spleef-ac03-`` tag in Docker and in the Apple store.
+    """Each pack's environment built under a ``spleef-ac03-`` tag on both carriers.
 
-    The Docker image is exported as an OCI archive with its full index and loaded into
-    the Apple store, so both stores hold the same index digest. The Apple store resolves
-    ``ref@digest`` only through a stored digest reference, which a loaded archive does
-    not create, so the digest reference is tagged explicitly.
+    ``--no-cache`` makes both builds pull the base image and resolve packages anew
+    within minutes of each other, so the fingerprint check compares like with like.
     """
     del docker_ready
-    archives = tmp_path_factory.mktemp("ac03-images")
     pinned: dict[str, PinnedImage] = {}
+    templates = ["--templates-dir", str(REPO / "templates")]
+    registry = ["--templates-registry", str(parity_registry)]
     try:
         for task_id in TASK_IDS:
-            source = f"llm-eval/{task_id}:local"
             tag = f"{PREFIX}{task_id}:local"
             _run([container_cli, "image", "delete", "--force", tag])  # a crashed run's leftover
-            docker_id = _checked(["docker", "image", "inspect", source, "--format", "{{.Id}}"])
-            _checked(["docker", "tag", docker_id, tag])
-            archive = archives / f"{task_id}.tar"
-            _checked(["docker", "save", "--output", str(archive), tag], timeout=600)
-            _checked([container_cli, "image", "load", "--input", str(archive)], timeout=600)
-            archive.unlink()
-            inspected = json.loads(_checked([container_cli, "image", "inspect", tag]))
-            apple_digest = str(inspected[0]["configuration"]["descriptor"]["digest"])
-            repository = tag.rsplit(":", 1)[0]
-            _checked([container_cli, "image", "tag", tag, f"{repository}@{apple_digest}"])
-            pinned[task_id] = PinnedImage(task_id, source, tag, docker_id, apple_digest)
+            for adapter in ("docker", "apple-container"):
+                _checked(
+                    [
+                        str(SPLEEF_BIN),
+                        "templates",
+                        "build",
+                        "--env",
+                        task_id,
+                        "--carrier",
+                        adapter,
+                        "--tag",
+                        tag,
+                        "--no-cache",
+                        *templates,
+                        *registry,
+                    ],
+                    timeout=1800,
+                )
+            _checked(
+                [str(SPLEEF_BIN), "templates", "check", "--env", task_id, *templates, *registry]
+            )
+            builds = json.loads(parity_registry.read_text(encoding="utf-8"))["environments"][
+                task_id
+            ]["builds"]
+            pinned[task_id] = PinnedImage(
+                task_id, tag, builds["docker"]["digest"], builds["apple-container"]["digest"]
+            )
         yield pinned
     finally:
         for task_id in TASK_IDS:
@@ -158,24 +180,6 @@ def pinned_images(
                 refs.append(f"{tag.rsplit(':', 1)[0]}@{image.apple_digest}")
             _run([container_cli, "image", "delete", "--force", *refs])
             _run(["docker", "image", "rm", tag])
-
-
-@pytest.fixture(scope="module")
-def parity_registry(
-    pinned_images: Mapping[str, PinnedImage], tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    """One template registry for both runs: the pinned tag and digest of every pack."""
-    path = tmp_path_factory.mktemp("ac03-registry") / "registry.json"
-    registry = {
-        image.task_id: {
-            "tag": image.tag,
-            "image_id": image.docker_id,
-            "source_tag": image.source_tag,
-        }
-        for image in pinned_images.values()
-    }
-    path.write_text(json.dumps(registry, indent=2, sort_keys=True), encoding="utf-8")
-    return path
 
 
 @pytest.fixture(scope="module")
@@ -209,6 +213,7 @@ class Carrier:
     adapter: str  # sandbox provider entry point
     instance: str  # providers.yaml sandbox instance the routes prefer
     declared_isolation: str
+    build: str  # the template registry carrier whose build this carrier boots
     runtime: Mapping[str, str]  # expected provider runtime, from the carrier's own CLI
     guest_kernel: str  # expected guest kernel, read outside the platform
 
@@ -222,6 +227,7 @@ def _docker_carrier() -> Carrier:
         adapter="docker",
         instance=DOCKER_INSTANCE,
         declared_isolation="L1",
+        build="docker",
         runtime={"name": "docker", "version": _docker_fact("version", "{{.Server.Version}}")},
         guest_kernel=_docker_fact("info", "{{.KernelVersion}}"),
     )
@@ -235,6 +241,7 @@ def _apple_carrier(cli: str, vm_kernel: str) -> Carrier:
         adapter="apple-container",
         instance=APPLE_INSTANCE,
         declared_isolation="L3",
+        build="apple-container",
         runtime={"name": "container", "version": match.group(1)},
         guest_kernel=vm_kernel,
     )
@@ -416,14 +423,16 @@ def _check_run(run: CarrierRun, harness: Any, images: Mapping[str, PinnedImage])
     for trial_id, scan in scans.items():
         assert scan["passed"] is True and scan["violations"] == [], f"{trial_id}: {scan}"
 
-    # every sandbox ran on this carrier, from the pinned pack image
+    # every sandbox ran on this carrier, from this carrier's build of the pack
     provisioned = [event for event in run.events if event.get("type") == "sandbox.provisioned"]
     assert len(provisioned) == 2 * TRIALS
     for event in provisioned:
         payload = event["payload"]
         assert payload["provider"] == carrier.instance, payload
         task_id = parse_trial_id(event["trial_id"]).task_id
-        assert payload["template_digest"] == images[task_id].docker_id, payload
+        image = images[task_id]
+        built = image.docker_id if carrier.build == "docker" else image.apple_digest
+        assert payload["template_digest"] == built, payload
         assert payload["guest"]["status"] == "measured", payload
         assert payload["guest"]["guest"]["kernel"] == carrier.guest_kernel, payload
 
@@ -504,8 +513,8 @@ def test_same_packs_grade_alike_on_docker_and_apple_container(
     gateway_factory: Any,
     harness_factory: Any,
     container_cli: str,
-    pinned_images: dict[str, PinnedImage],
     parity_registry: Path,
+    pinned_images: dict[str, PinnedImage],
     apple_vm_kernel: str,
 ) -> None:
     shutil.rmtree(AC03_REPORTS, ignore_errors=True)
@@ -576,7 +585,6 @@ def test_same_packs_grade_alike_on_docker_and_apple_container(
     summary = {
         "images": {
             task_id: {
-                "source_tag": image.source_tag,
                 "tag": image.tag,
                 "docker_id": image.docker_id,
                 "apple_digest": image.apple_digest,
