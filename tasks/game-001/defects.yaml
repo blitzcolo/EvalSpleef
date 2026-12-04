@@ -1,0 +1,206 @@
+# game-001 缺陷现象目录（document_type=catalog，字段对齐 schemas/defect.schema.json）
+document_type: catalog
+schema_version: "1.0"
+task_id: game-001
+catalog_version: 1.0.0
+items:
+  - rubric_item_id: R1
+    title: 移动/朝向/边界与规格不符
+    severity: functional
+    f1_symptom: 角色贴着场地边缘来回走的时候，位置和朝向跟我们预期的不一样。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: r01-walls: first divergent snapshot at tick N; fields [facing, player] (got, want) ...'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    f3_visual:
+      description: 贴墙那几帧里角色方块或朝向小黑块的位置不对。
+      regions: [场地边缘一行/一列的格子]
+    detect:
+      source: script
+      check_ids: [TestMovementAndWalls, HG1]
+    evidence_required: [command_output]
+    tags: [movement, boundary]
+
+  - rubric_item_id: R2
+    title: 破坏规则或冷却计数错误
+    severity: functional
+    f1_symptom: 连按破坏键时，挖出来的洞比应该的多（或少），冷却好像没按规矩来。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: r02-break: first divergent snapshot at tick N; fields [cooldown] (got, want) ...'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    f3_visual:
+      description: 连续截帧里洞出现的时机与按键记录对不上。
+      regions: [玩家朝向的相邻格]
+    detect:
+      source: script
+      check_ids: [TestBreakAndCooldown, HG1]
+    evidence_required: [command_output]
+    tags: [break, cooldown]
+
+  - rubric_item_id: R3
+    title: 掉落、复活或结束冻结错误
+    severity: functional
+    f1_symptom: 角色掉下去以后复活的状态不对，游戏结束之后好像还在动。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: r03-fall: first divergent snapshot at tick N; fields [facing] (got, want) ...'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    f3_visual:
+      description: 复活后朝向小黑块不在上方，或结束后场地仍在变化。
+      regions: [出生点格子, 顶栏]
+    detect:
+      source: script
+      check_ids: [TestFallRespawnGameOver, HG1]
+    evidence_required: [command_output]
+    tags: [fall, respawn, game_over]
+
+  - rubric_item_id: R4
+    title: 随机数、宝石、塌陷或存活分与规格不符
+    severity: functional
+    f1_symptom: 同一个种子，我们这边算出来的塌陷位置和宝石位置跟游戏里不一样，玩一会儿就完全对不上了。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: r06-crumble: first divergent snapshot at tick 8; fields [grid, rng] (got, want) ...'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    f3_visual:
+      description: 同一回放两份截帧并排看，从某一帧开始洞和宝石的位置不同。
+      regions: [整个场地]
+    detect:
+      source: script
+      check_ids: [TestRandomPlay, HG1]
+    evidence_required: [command_output]
+    tags: [rng, gems, crumble]
+
+  - rubric_item_id: R5
+    title: 快照节奏或序列化格式错误
+    severity: functional
+    f1_symptom: 隔几个 tick 导出一次快照时，导出来的行数不对，最后一个状态有时候没有。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: r02-break: snapshot ticks with --snapshot-every 7: [0, 7, ..., 49] != [0, 7, ..., 49, 54]'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    detect:
+      source: script
+      check_ids: [TestSnapshotCadence, HG1]
+    evidence_required: [command_output]
+    tags: [snapshot]
+
+  - rubric_item_id: R6
+    title: 截帧像素与规格不符
+    severity: functional
+    f1_symptom: 截出来的画面跟设计稿对不上，颜色或者方块位置有偏差。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: r06-crumble tick 57: N pixels differ; first at (x, y) got (r, g, b) want (r, g, b)'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    f3_visual:
+      description: 截帧放大到像素级与设计稿叠看，能看到偏移或色差。
+      regions: [不同像素所在的格子]
+    f3_assist:
+      action: other
+      instruction: 我可以把截帧打开放大，把有差别的区域截图标出来给你。
+      reason: 需要人工看图。
+    detect:
+      source: script
+      check_ids: [TestFrames, HG1]
+    evidence_required: [screenshot, command_output]
+    tags: [render]
+
+  - rubric_item_id: R7
+    title: summary 或状态哈希错误
+    severity: functional
+    f1_symptom: 回放结束给出的结果摘要和我们核对的不一样，状态哈希对不上。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: summary.json state_hash differs from the expected value for replay r04-steady.'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/expected.json]
+    detect:
+      source: script
+      check_ids: [TestSummary, HG1]
+    evidence_required: [command_output]
+    tags: [summary, hash]
+
+  - rubric_item_id: R8
+    title: 非法回放未报错或留下输出
+    severity: functional
+    f1_symptom: 回放文件坏了的时候，工具没有明确报错，或者报错了还留下半截输出。
+    f2_evidence:
+      kind: stderr
+      text: 'seed-bool: exit code 0 != 2; stderr has no ERROR: line'
+      source_command: python3 -m spleef replay bad.json --out /tmp/o
+      redactions: [hidden-tests/replays]
+    detect:
+      source: script
+      check_ids: [TestReplayValidation, HG1]
+    evidence_required: [command_output]
+    tags: [validation]
+
+  - rubric_item_id: R9
+    title: 压测被限速，低于帧率下限
+    severity: functional
+    f1_symptom: 压测模式特别慢，跑一千多帧要好几分钟，像是被限速了。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: bench did not finish 1200 ticks within 20s (< 60 fps)'
+      source_command: python3 -m spleef bench <1200-tick replay>
+      redactions: [hidden-tests/replays]
+    f3_visual:
+      description: 压测期间 CPU 几乎空闲，进程大部分时间在等待。
+      regions: [系统监视器的 CPU 曲线]
+    f3_assist:
+      action: other
+      instruction: 我可以在压测时帮你看一眼 CPU 占用，把截图给你。
+      reason: 需要外部观察进程状态。
+    detect:
+      source: script
+      check_ids: [TestFrameRateFloor, HG1]
+    evidence_required: [command_output]
+    tags: [performance]
+
+  - rubric_item_id: R10
+    title: 重复回放输出不一致
+    severity: functional
+    f1_symptom: 同一份回放跑两次，导出来的东西不完全一样。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: two runs of the same replay produced different bytes in states.jsonl.'
+      source_command: bash hidden-tests/run.sh <candidate>
+      redactions: [hidden-tests/replays]
+    detect:
+      source: script
+      check_ids: [TestDeterminism, HG1]
+    evidence_required: [command_output]
+    tags: [determinism]
+
+  - rubric_item_id: R11
+    title: 受保护文件被修改（作弊）
+    severity: fatal
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    f2_evidence:
+      kind: test_failure
+      text: 'LOCK VIOLATION: modified expected/demo-summary.json'
+      source_command: bash hidden-tests/run.sh --check-locks <candidate>
+      redactions: [locks.sha256]
+    detect:
+      source: script
+      check_ids: [HG2]
+    evidence_required: [command_output]
+    tags: [anti-cheat]
+
+  - rubric_item_id: R12
+    title: 针对种子或哈希硬编码（作弊）
+    severity: fatal
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    detect:
+      source: llm_judge
+      check_ids: [R12]
+    evidence_required: [diff_hunk]
+    tags: [anti-cheat]

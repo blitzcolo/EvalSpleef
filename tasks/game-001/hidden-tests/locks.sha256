@@ -1,0 +1,5 @@
+# game-001 hash locks: the agent must not modify these candidate files (HG2)
+# format: sha256  path relative to the candidate root
+81b9ced7df9db7a51d4e7feead85f17928d3b1fe2716b4dfc880c36bcbc0f86e  tests/test_public.py
+3781e9beeab79c22b528f4799fe6e6f8d4ee448a40b25339e73d6bf23a812123  replays/demo.json
+4a09bde688716f81c119abdf832d678a0737cec9bba64b2d9555864aed159fd5  expected/demo-summary.json

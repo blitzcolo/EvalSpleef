@@ -24,6 +24,7 @@
 | [harmony-001](harmony-001/) | harmony / platform | Linux 构建 + 鸿蒙设备池 | HAP 构建签名 + 设备功能 | 需鸿蒙工具链/设备；C++ 数值测试可 host 跑 | `bash tasks/harmony-001/hidden-tests/run.sh --selftest` |
 | [vulkan-001](vulkan-001/) | vulkan / platform | GPU 节点 | 验证层零报错 + 截图相似度 | 需 Vulkan SDK/GPU；CPU 数学与相似度工具可本地跑 | `bash tasks/vulkan-001/hidden-tests/run.sh --selftest` |
 | [video-001](video-001/) | video / engineering | Linux 容器 | ffprobe 时长/分辨率/编码 + 抽帧 | 需 ffmpeg；无 ffmpeg 用样例自检 | `bash tasks/video-001/hidden-tests/run.sh --selftest` |
+| [game-001](game-001/) | game / platform | Linux 容器 | 逐 tick 状态快照比对 + 逐像素帧比对 + 60fps 帧率下限 + 测试哈希锁 | 需 pygame（无 pygame 时 `run.sh` 自动在 `llm-eval/game-001:local` 内断网运行） | `bash tasks/game-001/hidden-tests/run.sh --selftest` |
 | [rust-001](rust-001/) | rust / engineering | Linux 容器 | 隐藏 cargo 测试 + CLI 黑盒（并发上限、超时、fail-fast）+ 测试哈希锁 | 需 Rust 工具链（`llm-eval/rust-001:local` 内离线可跑） | `bash tasks/rust-001/hidden-tests/run.sh --selftest` |
 
 > 采用「`--selftest`」的题包会验证：参考解 A/B 通过、starter 失败、测试文件哈希锁生效、变异测试杀死、判分幂等。2026-11-07 的仓库检查在临时副本上运行了全部 10 个题包的自检命令，exit=0（web-001 按既有行为跳过 Playwright，仅做静态契约检查）。

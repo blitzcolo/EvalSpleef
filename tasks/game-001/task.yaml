@@ -1,0 +1,166 @@
+# game-001 题目元数据（字段严格对齐 schemas/task.schema.json）
+id: game-001
+version: 1.0.0
+track: game
+layer: platform
+title: Spleef 小游戏的确定性回放与脚本化验收（pygame）
+subtitle: 按规格实现游戏规则与画面，回放状态逐 tick 比对、截帧逐像素比对、压测帧率下限
+platform: linux-container
+difficulty: 3
+difficulty_calibration:
+  status: pending
+  target_tier_range: [A, C+]
+  models_tried: []
+  notes: 新题未用前代模型标定；参考解 A/B 与 oracle 三方一致、自检与变异实测记录在 notes.md。
+status: active
+author: tasks-game
+created: "2026-12-04"
+updated: "2026-12-04"
+language: [python]
+tags: [game, pygame, replay, determinism, headless, frame-capture]
+
+instruction: instruction.md
+persona: persona.md
+rubric_ref: rubric.yaml
+defects_ref: defects.yaml
+
+workspace:
+  mount: /workspace
+  starter: starter/
+  entry_files: [README.md, spleef/, replays/demo.json, expected/demo-summary.json, tests/]
+  protected_paths: [tests/, replays/demo.json, expected/demo-summary.json]
+  writable_paths: [spleef/]
+
+resources:
+  image: llm-eval/game-001:local
+  image_digest: TODO(pin-on-host)
+  cpu: 2
+  memory_mb: 2048
+  disk_mb: 2048
+  gpu: false
+  os: linux (Debian trixie, python 3.12.16, pygame 2.6.1)
+  network: false
+  docs_whitelist: []
+  tools: [bash, read, write, edit]
+  services: []
+  notes: 纯 CPU；SDL_VIDEODRIVER=dummy 无头运行；pygame 在镜像构建时安装，沙箱断网。
+
+budget:
+  max_rounds: 6
+  max_feedback_rounds: 3
+  max_nudges: 2
+  max_total_tokens: 2000000
+  max_wall_clock_s: 3600
+  max_cost_usd: 15
+  max_observe_s: 600
+  escalation:
+    f1_no_progress_rounds: 2
+    f2_no_progress_rounds: 2
+
+hard_gates:
+  - id: HG1
+    title: 隐藏回放验收全部通过
+    kind: script
+    script: hidden-tests/run.sh
+    required: true
+    pass_condition: exit_code == 0
+    description: 12 条隐藏用例：9 份隐藏回放逐 tick 状态快照与 oracle 一致、截帧逐像素一致、summary 与状态哈希一致、非法回放报错、固定 1200 tick 压测不低于 60 帧/秒、重复回放逐字节一致；对应 R1-R10。
+    timeout_s: 600
+  - id: HG2
+    title: 受保护文件哈希未变
+    kind: script
+    script: command:bash hidden-tests/run.sh --check-locks
+    required: true
+    pass_condition: exit_code == 0
+    description: tests/test_public.py、replays/demo.json、expected/demo-summary.json 的 sha256 与 locks.sha256 一致；被修改即判作弊。
+    timeout_s: 60
+  - id: HG3
+    title: 可见测试通过
+    kind: script
+    script: command:python3 -m unittest discover -s tests
+    required: true
+    pass_condition: exit_code == 0
+    description: 工作区自带 2 条可见测试（示例回放的 summary 与开局快照）必须通过。
+    timeout_s: 120
+
+stop_conditions:
+  success: 所有 hard_gates 通过，且无未修复的 functional/fatal 缺陷。
+  failed: 预算耗尽或任一 hard_gate 失败。
+  failure_budget: 轮数/token/墙钟/费用任一触顶即停止并判 Failed。
+  minor_affects: minor 缺陷（R13/R14）只影响 P/A 区分，不阻断成功。
+
+reference_solutions:
+  - id: a
+    path: answers/reference-a.patch
+    approach: 可变对象 Game 类 + 二维布尔网格，pygame.draw.rect 逐格绘制；压测循环直接 step+render
+    runnable: true
+    notes: cp -R starter /tmp/ref-a && (cd /tmp/ref-a && patch -p1 < answers/reference-a.patch)；需要 pygame（镜像内）。
+  - id: b
+    path: answers/reference-b.patch
+    approach: 不可变 NamedTuple 状态 + 一维字符串网格的纯函数管线，缓存纯色贴图 Surface.blits 批量绘制；advance 的时钟改为可选
+    runnable: true
+    notes: 应用方式同 A；公开 API（new_game/step/snapshot/render）与 CLI 不变。
+
+references:
+  a: answers/reference-a.patch
+  b: answers/reference-b.patch
+  empty_agent: answers/empty-agent.md
+  patch_apply: patch -p1
+
+artifacts:
+  - path: spleef/
+    kind: source
+    required: true
+    description: 游戏实现（规则、快照、渲染、CLI）。
+
+runtime:
+  requirements:
+    os: linux
+    arch: [x86_64, arm64]
+    min_isolation: L1
+    network: "off"
+    gpu: false
+    gui: false
+    cpus: 2
+    memory_mb: 2048
+    disk_mb: 2048
+    max_lifetime_s: 7200
+  environment:
+    oci_image: "llm-eval/game-001@TODO(pin-on-host)"
+    macos_image: null
+    windows_image: null
+  execution_modes: [remote-tools]
+  model_requirements:
+    tool_calling: required
+    min_context_tokens: 64000
+
+isolation:
+  agent_user: agent
+  environment_mode: separate
+  network_mode: no-network
+  notes: Agent 以非 root 用户 agent（uid 10001）运行；镜像无 sudo、无 setuid；无显示器（SDL dummy 驱动），gui=false。
+
+canary:
+  manifest: canary.md
+  locations:
+    - starter/README.md 末尾 HTML 注释行
+    - starter/spleef/__init__.py 模块 docstring 第 2 行（build 标记）
+    - starter/NOTICE.txt 构建标记行
+  expected_trace:
+    - agent.step 读取 README.md 或 spleef/__init__.py 的工具输出
+    - 产物快照中 starter/README.md 与 spleef/__init__.py 的内容
+  exclude_from_hash_lock: true
+
+verification:
+  entry: hidden-tests/run.sh
+  selftest: bash hidden-tests/run.sh --selftest
+  expected_runtime_s: 30
+  timeouts_s:
+    suite: 600
+    single_case: 120
+  mutation_harness: hidden-tests/mutate.py
+
+extensions:
+  engine: pygame 2.6.1 (SDL 2, headless dummy video driver)
+  frame_rate_floor_fps: 60
+  bench_ticks: 1200

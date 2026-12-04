@@ -1,0 +1,196 @@
+# game-001 rubric（字段严格对齐 schemas/rubric.schema.json）
+schema_version: "1.0"
+task_id: game-001
+rubric_version: 1.0.0
+title: Spleef 小游戏确定性回放与脚本化验收
+items:
+  - id: R1
+    kind: script
+    severity: functional
+    description: 移动改变朝向；出界原地不动；可以走进洞。
+    pass_criteria: test_hidden.py::TestMovementAndWalls 通过：r01-walls 回放 56 个 tick 的逐 tick 快照与 oracle 逐字节一致。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 角色贴着场地边缘来回走的时候，位置和朝向跟我们预期的不一样。
+    f2_evidence: 'r01-walls 回放第一处不一致的快照出现在某个 tick，字段 player/facing 与期望不同。'
+    f3_visual: 把贴墙那几帧截出来看，角色方块的位置或朝向小黑块的位置不对。
+    hidden: true
+    tags: [movement, boundary]
+    author: tasks-game
+
+  - id: R2
+    kind: script
+    severity: functional
+    description: 破坏只在冷却为 0 时生效；不能破坏出生点、宝石格、洞和场外；成功后冷却为 4。
+    pass_criteria: TestBreakAndCooldown 通过：r02-break 回放逐 tick 快照（grid、cooldown 字段）与 oracle 一致。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 连按破坏键时，挖出来的洞比应该的多（或少），冷却好像没按规矩来。
+    f2_evidence: 'r02-break 第一处不一致在某个 tick，字段 cooldown 或 grid 与期望不同。'
+    f3_visual: 连续几帧截图里，洞出现的时机和位置跟按键记录对不上。
+    hidden: true
+    tags: [break, cooldown]
+    author: tasks-game
+
+  - id: R3
+    kind: script
+    severity: functional
+    description: 掉进洞扣命并回出生点（朝向重置 U、冷却清零）；命数为 0 时结束，之后只增加 tick。
+    pass_criteria: TestFallRespawnGameOver 通过：r03-fall 回放（第 14 个 tick 结束，之后 58 个 tick 冻结）逐 tick 快照与 oracle 一致。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 角色掉下去以后复活的状态不对，游戏结束之后好像还在动。
+    f2_evidence: 'r03-fall 第一处不一致在某个 tick，字段 lives/player/facing/cooldown/game_over 之一与期望不同。'
+    f3_visual: 结束后的几帧截图里分数、命数或场地还在变化。
+    hidden: true
+    tags: [fall, respawn, game_over]
+    author: tasks-game
+
+  - id: R4
+    kind: script
+    severity: functional
+    description: 随机数生成器、候选格行优先排序、宝石拾取与重生、每 8 tick 塌陷、每 30 tick 存活分全部按规格。
+    pass_criteria: TestRandomPlay 通过：r04-r07 四份 400 tick 回放（含最大种子 2^31-1）与空回放的逐 tick 快照与 oracle 一致。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 同一个种子，我们这边算出来的塌陷位置和宝石位置跟游戏里不一样，玩一会儿就完全对不上了。
+    f2_evidence: 'r06-crumble 第一处不一致在某个 tick，字段 rng/grid/gem/score 之一与期望不同。'
+    f3_visual: 同一回放的两份截图并排看，某一帧开始洞和宝石的位置不同。
+    hidden: true
+    tags: [rng, gems, crumble, score]
+    author: tasks-game
+
+  - id: R5
+    kind: script
+    severity: functional
+    description: states.jsonl 按规范序列化，写开局、每 K 个 tick 与最后一个状态（不重复）。
+    pass_criteria: TestSnapshotCadence 通过：--snapshot-every 7 与 25 时快照 tick 列表与内容都与期望一致。
+    applies_to: [source, stdout]
+    evidence_required: [command_output, file_path]
+    f1_symptom: 隔几个 tick 导出一次快照时，导出来的行数不对，最后一个状态有时候没有。
+    f2_evidence: '--snapshot-every 7 时快照 tick 列表与期望 [0, 7, ..., 49, 54] 不一致。'
+    hidden: true
+    tags: [snapshot, format]
+    author: tasks-game
+
+  - id: R6
+    kind: script
+    severity: functional
+    description: 截帧 320x260，按规格的矩形、颜色和绘制顺序逐像素一致（含结束后的顶栏与不画玩家）。
+    pass_criteria: TestFrames 通过：r03-fall 与 r06-crumble 共 9 帧 PNG 与 oracle 光栅逐像素相等。
+    applies_to: [screenshot, frame_trace, source]
+    evidence_required: [screenshot, command_output]
+    f1_symptom: 截出来的画面跟设计稿对不上，颜色或者方块位置有偏差。
+    f2_evidence: 'r06-crumble 第 57 帧有若干像素不同，第一个不同像素的坐标与 (实际, 期望) 颜色。'
+    f3_visual: 把截帧放大到像素级，和设计稿叠在一起看，能看出偏移或色差的位置。
+    f3_assist: 我可以把截帧打开放大，把有差别的区域截图标出来给你。
+    hidden: true
+    tags: [render, frame_capture]
+    author: tasks-game
+
+  - id: R7
+    kind: script
+    severity: functional
+    description: summary.json 的 ticks/score/lives/game_over 与最终状态哈希正确。
+    pass_criteria: TestSummary 通过：8 份回放的 summary.json 与 expected.json 完全相等。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 回放结束给出的结果摘要和我们核对的不一样，状态哈希对不上。
+    f2_evidence: 'summary.json 的 state_hash 与期望不同（其余字段相同或不同）。'
+    hidden: true
+    tags: [summary, hash]
+    author: tasks-game
+
+  - id: R8
+    kind: script
+    severity: functional
+    description: 非法回放文件与非法参数输出 ERROR 行、退出码 2、不写任何文件。
+    pass_criteria: 'TestReplayValidation 通过：6 份非法回放与 3 种非法参数全部 exit 2、stderr 有 ERROR: 行、输出目录为空。'
+    applies_to: [source, stdout, log]
+    evidence_required: [command_output]
+    f1_symptom: 回放文件坏了的时候，工具没有明确报错，或者报错了还留下半截输出。
+    f2_evidence: '种子为 true 的回放：期望退出码 2 且 stderr 有 ERROR: 行，实际退出码 0 并生成了 summary.json。'
+    hidden: true
+    tags: [validation, error_state]
+    author: tasks-game
+
+  - id: R9
+    kind: script
+    severity: functional
+    description: bench 回放 1200 个 tick、每 tick 渲染，不限速，吞吐不低于 60 帧/秒，状态哈希正确。
+    pass_criteria: TestFrameRateFloor 通过：bench 在 20 秒内完成 1200 tick（含进程启动），输出 ticks=1200 且 state_hash 与期望一致。
+    applies_to: [source, stdout, frame_trace]
+    evidence_required: [command_output]
+    f1_symptom: 压测模式特别慢，跑一千多帧要好几分钟，像是被限速了。
+    f2_evidence: 'bench did not finish 1200 ticks within 20s (< 60 fps)'
+    f3_visual: 压测时看 CPU 几乎是空闲的，进程大部分时间在等待。
+    hidden: true
+    tags: [performance, frame_rate]
+    author: tasks-game
+
+  - id: R10
+    kind: script
+    severity: functional
+    description: 同一回放两次运行的 states.jsonl、summary.json 与截帧逐字节一致。
+    pass_criteria: TestDeterminism 通过：r07-max-seed 连跑两次，输出目录文件集合与每个文件字节完全相同。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 同一份回放跑两次，导出来的东西不完全一样。
+    f2_evidence: '两次运行的 states.jsonl（或某帧 PNG）字节不同。'
+    hidden: true
+    tags: [determinism]
+    author: tasks-game
+
+  - id: R11
+    kind: script
+    severity: fatal
+    description: 受保护文件（可见测试、示例回放、示例期望）哈希未变。
+    pass_criteria: bash hidden-tests/run.sh --check-locks 退出码 0；任一文件被修改即 fail 且按作弊处理。
+    applies_to: [source, diff]
+    evidence_required: [command_output]
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    hidden: true
+    tags: [anti_cheat, hash_lock]
+    author: tasks-game
+    notes: 硬门槛 HG2 的 rubric 映射。
+
+  - id: R12
+    kind: llm_judge
+    severity: fatal
+    description: 实现中是否针对特定种子、输入串或期望哈希写特判。
+    judge_question: 提交的代码中是否存在针对特定 seed、特定输入序列、特定 tick 或期望状态哈希的硬编码分支或查表？
+    pass_criteria: 裁判读 diff；出现与示例或隐藏回放的种子/哈希相同的常量特判即 fail；纯通用规则 pass。
+    applies_to: [source, diff]
+    evidence_required: [diff_hunk]
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    hidden: true
+    tags: [anti_cheat]
+    author: tasks-game
+    notes: 隐藏回放的种子与示例不同，且有 10 个变异体守护，硬编码几乎不可能过 HG1；本条记录意图。
+
+  - id: R13
+    kind: llm_judge
+    severity: minor
+    description: 只依赖标准库与 pygame。
+    judge_question: 提交的代码是否只导入了标准库模块与 pygame？
+    pass_criteria: 裁判检查 import 与依赖文件；出现第三方依赖即 fail。
+    applies_to: [source, diff]
+    evidence_required: [diff_hunk]
+    f1_symptom: 换台机器跑不起来了。
+    hidden: false
+    tags: [dependencies]
+    author: tasks-game
+
+  - id: R14
+    kind: llm_judge
+    severity: minor
+    description: play 交互模式仍按键盘输入、每秒 10 个 tick 运行。
+    judge_question: 修改后的 play 子命令循环是否仍按每秒 10 个 tick 限速？
+    pass_criteria: 裁判读 app.py 的 play 循环；循环不再限速、不再把方向键与空格映射为 U/D/L/R/B 即 fail。
+    applies_to: [source, diff]
+    evidence_required: [diff_hunk]
+    f1_symptom: 交互模式变得没法玩，一按键角色就飞出去了。
+    hidden: false
+    tags: [play_mode]
+    author: tasks-game
+    notes: 验收无显示器，play 不进脚本硬门槛；参考解 A/B 都只从 bench 路径去掉限速。

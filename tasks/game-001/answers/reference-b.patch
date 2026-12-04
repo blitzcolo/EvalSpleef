@@ -1,0 +1,213 @@
+diff -ruN starter/spleef/app.py ref-b/spleef/app.py
+--- starter/spleef/app.py	2026-12-04 17:52:05
++++ ref-b/spleef/app.py	2026-12-04 17:52:55
+@@ -62,11 +62,12 @@
+     return frames
+ 
+ 
+-def advance(state, key: str, surface: pygame.Surface, clock: pygame.time.Clock):
+-    """Run one tick, draw it and keep the game at TICKS_PER_SECOND."""
++def advance(state, key: str, surface: pygame.Surface, clock: pygame.time.Clock | None):
++    """Run one tick and draw it; with a clock, hold the game at TICKS_PER_SECOND."""
+     state = game.step(state, key)
+     game.render(state, surface)
+-    clock.tick(TICKS_PER_SECOND)
++    if clock is not None:
++        clock.tick(TICKS_PER_SECOND)
+     return state
+ 
+ 
+@@ -111,11 +112,10 @@
+ def cmd_bench(args: argparse.Namespace) -> int:
+     seed, inputs = load_replay(args.replay)
+     surface = pygame.Surface((game.WIDTH, game.HEIGHT))
+-    clock = pygame.time.Clock()
+     state = game.new_game(seed)
+     started = time.perf_counter()
+     for key in inputs:
+-        state = advance(state, key, surface, clock)
++        state = advance(state, key, surface, None)
+     elapsed = time.perf_counter() - started
+     fps = len(inputs) / elapsed if elapsed > 0 else float("inf")
+     result = {
+diff -ruN starter/spleef/game.py ref-b/spleef/game.py
+--- starter/spleef/game.py	2026-12-04 17:52:05
++++ ref-b/spleef/game.py	2026-12-04 17:52:55
+@@ -1,27 +1,164 @@
+-"""Spleef rules and rendering. Everything here is still to be written; see the task spec."""
++"""Spleef as pure functions over an immutable state; frames are blits of cached tiles."""
+ 
+ from __future__ import annotations
+ 
++from functools import lru_cache
++from typing import NamedTuple
++
+ import pygame
+ 
+ WIDTH, HEIGHT = 320, 260
++COLS, ROWS = 16, 12
++CELLS = COLS * ROWS
++TILE = 20
++TOP = 20
++SPAWN_INDEX = 6 * COLS + 8
++FLOOR, HOLE = "#", "."
++STEP = {"U": -COLS, "D": COLS, "L": -1, "R": 1}
++MARK_OFFSET = {"U": (8, 3), "D": (8, 13), "L": (3, 8), "R": (13, 8)}
+ 
+ 
+-def new_game(seed: int):
+-    """Return the opening state for this seed."""
+-    raise NotImplementedError("new_game")
++class State(NamedTuple):
++    tick: int
++    rng: int
++    grid: str
++    player: int
++    facing: str
++    lives: int
++    score: int
++    cooldown: int
++    gem: int | None
++    game_over: bool
+ 
+ 
+-def step(state, key: str):
+-    """Apply one tick with input key (one of . U D L R B); return the resulting state."""
+-    raise NotImplementedError("step")
++def lcg(rng: int) -> int:
++    return (rng * 1103515245 + 12345) & 0x7FFFFFFF
+ 
+ 
+-def snapshot(state) -> dict:
+-    """Return the snapshot object for this state."""
+-    raise NotImplementedError("snapshot")
++def choose(grid: str, rng: int, excluded: frozenset) -> tuple[int | None, int]:
++    """Row-major floor cells outside `excluded`; returns (cell, rng), rng untouched if none."""
++    cells = [i for i, c in enumerate(grid) if c == FLOOR and i not in excluded]
++    if not cells:
++        return None, rng
++    rng = lcg(rng)
++    return cells[rng % len(cells)], rng
+ 
+ 
+-def render(state, surface: pygame.Surface) -> None:
+-    """Draw this state onto a WIDTH x HEIGHT surface."""
+-    raise NotImplementedError("render")
++def neighbour(index: int, direction: str) -> int | None:
++    x, y = index % COLS, index // COLS
++    if (direction == "L" and x == 0) or (direction == "R" and x == COLS - 1):
++        return None
++    if (direction == "U" and y == 0) or (direction == "D" and y == ROWS - 1):
++        return None
++    return index + STEP[direction]
++
++
++def dig(grid: str, index: int) -> str:
++    return grid[:index] + HOLE + grid[index + 1 :]
++
++
++def new_game(seed: int) -> State:
++    grid = FLOOR * CELLS
++    gem, rng = choose(grid, seed, frozenset({SPAWN_INDEX}))
++    return State(0, rng, grid, SPAWN_INDEX, "U", 3, 0, 0, gem, False)
++
++
++def after_input(s: State, key: str) -> State:
++    if key in STEP:
++        target = neighbour(s.player, key)
++        return s._replace(facing=key, player=s.player if target is None else target)
++    if key != "B" or s.cooldown:
++        return s
++    target = neighbour(s.player, s.facing)
++    if target is None or s.grid[target] == HOLE or target in (SPAWN_INDEX, s.gem):
++        return s
++    return s._replace(grid=dig(s.grid, target), cooldown=4)
++
++
++def collect_gem(s: State) -> State:
++    if s.gem != s.player:
++        return s
++    gem, rng = choose(s.grid, s.rng, frozenset({s.player}))
++    return s._replace(score=s.score + 10, gem=gem, rng=rng)
++
++
++def crumble(s: State) -> State:
++    if (s.tick + 1) % 8:
++        return s
++    cell, rng = choose(s.grid, s.rng, frozenset({s.player, SPAWN_INDEX, s.gem}))
++    if cell is None:
++        return s
++    return s._replace(grid=dig(s.grid, cell), rng=rng)
++
++
++def fall(s: State) -> State:
++    if s.grid[s.player] == FLOOR:
++        return s
++    if s.lives == 1:
++        return s._replace(lives=0, game_over=True)
++    return s._replace(lives=s.lives - 1, player=SPAWN_INDEX, facing="U", cooldown=0)
++
++
++def step(s: State, key: str) -> State:
++    if s.game_over:
++        return s._replace(tick=s.tick + 1)
++    s = s._replace(cooldown=max(s.cooldown - 1, 0))
++    s = fall(crumble(collect_gem(after_input(s, key))))
++    bonus = 1 if not s.game_over and (s.tick + 1) % 30 == 0 else 0
++    return s._replace(score=s.score + bonus, tick=s.tick + 1)
++
++
++def xy(index: int) -> list[int]:
++    return [index % COLS, index // COLS]
++
++
++def snapshot(s: State) -> dict:
++    return {
++        "tick": s.tick,
++        "rng": s.rng,
++        "grid": [s.grid[row * COLS : (row + 1) * COLS] for row in range(ROWS)],
++        "player": xy(s.player),
++        "facing": s.facing,
++        "lives": s.lives,
++        "score": s.score,
++        "cooldown": s.cooldown,
++        "gem": None if s.gem is None else xy(s.gem),
++        "game_over": s.game_over,
++    }
++
++
++@lru_cache(maxsize=None)
++def tile(size: tuple[int, int], color: tuple[int, int, int]) -> pygame.Surface:
++    surface = pygame.Surface(size)
++    surface.fill(color)
++    return surface
++
++
++@lru_cache(maxsize=None)
++def background(game_over: bool) -> pygame.Surface:
++    surface = pygame.Surface((WIDTH, HEIGHT))
++    surface.fill((120, 20, 20) if game_over else (24, 24, 32), (0, 0, WIDTH, TOP))
++    surface.fill((150, 150, 140), (0, TOP, WIDTH, HEIGHT - TOP))
++    return surface
++
++
++def corner(index: int) -> tuple[int, int]:
++    return (index % COLS) * TILE, TOP + (index // COLS) * TILE
++
++
++def render(s: State, surface: pygame.Surface) -> None:
++    floor = tile((19, 19), (198, 198, 186))
++    hole = tile((19, 19), (20, 20, 28))
++    jobs = [(background(s.game_over), (0, 0))]
++    jobs += [(floor if c == FLOOR else hole, corner(i)) for i, c in enumerate(s.grid)]
++    if s.gem is not None:
++        x, y = corner(s.gem)
++        jobs.append((tile((8, 8), (60, 200, 220)), (x + 6, y + 6)))
++    if not s.game_over:
++        x, y = corner(s.player)
++        mx, my = MARK_OFFSET[s.facing]
++        jobs.append((tile((14, 14), (250, 180, 40)), (x + 3, y + 3)))
++        jobs.append((tile((4, 4), (40, 40, 40)), (x + mx, y + my)))
++    life = tile((12, 12), (220, 60, 60))
++    jobs += [(life, (4 + 16 * i, 4)) for i in range(s.lives)]
++    surface.blits(jobs, doreturn=False)

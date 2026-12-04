@@ -1,0 +1,193 @@
+diff -ruN starter/spleef/app.py ref-a/spleef/app.py
+--- starter/spleef/app.py	2026-12-04 17:52:05
++++ ref-a/spleef/app.py	2026-12-04 17:52:28
+@@ -111,11 +111,11 @@
+ def cmd_bench(args: argparse.Namespace) -> int:
+     seed, inputs = load_replay(args.replay)
+     surface = pygame.Surface((game.WIDTH, game.HEIGHT))
+-    clock = pygame.time.Clock()
+     state = game.new_game(seed)
+     started = time.perf_counter()
+     for key in inputs:
+-        state = advance(state, key, surface, clock)
++        state = game.step(state, key)
++        game.render(state, surface)
+     elapsed = time.perf_counter() - started
+     fps = len(inputs) / elapsed if elapsed > 0 else float("inf")
+     result = {
+diff -ruN starter/spleef/game.py ref-a/spleef/game.py
+--- starter/spleef/game.py	2026-12-04 17:52:05
++++ ref-a/spleef/game.py	2026-12-04 17:52:28
+@@ -1,27 +1,159 @@
+-"""Spleef rules and rendering. Everything here is still to be written; see the task spec."""
++"""Spleef rules and rendering: one mutable Game object, drawn with pygame.draw.rect."""
+ 
+ from __future__ import annotations
+ 
+ import pygame
+ 
+ WIDTH, HEIGHT = 320, 260
++COLS, ROWS = 16, 12
++CELL = 20
++HUD_HEIGHT = 20
++SPAWN = (8, 6)
++START_LIVES = 3
++BREAK_COOLDOWN = 4
++CRUMBLE_PERIOD = 8
++SURVIVAL_PERIOD = 30
++GEM_SCORE = 10
++LCG_MUL, LCG_ADD, LCG_MOD = 1103515245, 12345, 2**31
+ 
++MOVES = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
++FACING_MARK = {"U": (8, 3), "D": (8, 13), "L": (3, 8), "R": (13, 8)}
+ 
+-def new_game(seed: int):
+-    """Return the opening state for this seed."""
+-    raise NotImplementedError("new_game")
++HUD_COLOR = (24, 24, 32)
++HUD_OVER_COLOR = (120, 20, 20)
++GRID_LINE_COLOR = (150, 150, 140)
++FLOOR_COLOR = (198, 198, 186)
++HOLE_COLOR = (20, 20, 28)
++GEM_COLOR = (60, 200, 220)
++PLAYER_COLOR = (250, 180, 40)
++FACING_COLOR = (40, 40, 40)
++LIFE_COLOR = (220, 60, 60)
+ 
+ 
+-def step(state, key: str):
+-    """Apply one tick with input key (one of . U D L R B); return the resulting state."""
+-    raise NotImplementedError("step")
++class Game:
++    def __init__(self, seed: int) -> None:
++        self.tick = 0
++        self.rng = seed
++        self.hole = [[False] * COLS for _ in range(ROWS)]
++        self.player = SPAWN
++        self.facing = "U"
++        self.lives = START_LIVES
++        self.score = 0
++        self.cooldown = 0
++        self.game_over = False
++        self.gem: tuple[int, int] | None = None
++        self.gem = self.pick_floor(excluded=(self.player,))
+ 
++    def next_random(self) -> int:
++        self.rng = (self.rng * LCG_MUL + LCG_ADD) % LCG_MOD
++        return self.rng
+ 
+-def snapshot(state) -> dict:
+-    """Return the snapshot object for this state."""
+-    raise NotImplementedError("snapshot")
++    def pick_floor(self, excluded: tuple) -> tuple[int, int] | None:
++        candidates = [
++            (x, y)
++            for y in range(ROWS)
++            for x in range(COLS)
++            if not self.hole[y][x] and (x, y) not in excluded
++        ]
++        if not candidates:
++            return None
++        return candidates[self.next_random() % len(candidates)]
+ 
++    @staticmethod
++    def inside(x: int, y: int) -> bool:
++        return 0 <= x < COLS and 0 <= y < ROWS
+ 
+-def render(state, surface: pygame.Surface) -> None:
+-    """Draw this state onto a WIDTH x HEIGHT surface."""
+-    raise NotImplementedError("render")
++    def apply_input(self, key: str) -> None:
++        if key in MOVES:
++            self.facing = key
++            dx, dy = MOVES[key]
++            x, y = self.player[0] + dx, self.player[1] + dy
++            if self.inside(x, y):
++                self.player = (x, y)
++        elif key == "B" and self.cooldown == 0:
++            dx, dy = MOVES[self.facing]
++            x, y = self.player[0] + dx, self.player[1] + dy
++            breakable = (
++                self.inside(x, y)
++                and not self.hole[y][x]
++                and (x, y) != SPAWN
++                and (x, y) != self.gem
++            )
++            if breakable:
++                self.hole[y][x] = True
++                self.cooldown = BREAK_COOLDOWN
++
++    def advance(self, key: str) -> None:
++        if self.game_over:
++            self.tick += 1
++            return
++        if self.cooldown > 0:
++            self.cooldown -= 1
++        self.apply_input(key)
++        if self.gem == self.player:
++            self.score += GEM_SCORE
++            self.gem = self.pick_floor(excluded=(self.player,))
++        if (self.tick + 1) % CRUMBLE_PERIOD == 0:
++            cell = self.pick_floor(excluded=(self.player, SPAWN, self.gem))
++            if cell is not None:
++                self.hole[cell[1]][cell[0]] = True
++        px, py = self.player
++        if self.hole[py][px]:
++            self.lives -= 1
++            if self.lives == 0:
++                self.game_over = True
++            else:
++                self.player = SPAWN
++                self.facing = "U"
++                self.cooldown = 0
++        if not self.game_over and (self.tick + 1) % SURVIVAL_PERIOD == 0:
++            self.score += 1
++        self.tick += 1
++
++
++def new_game(seed: int) -> Game:
++    return Game(seed)
++
++
++def step(state: Game, key: str) -> Game:
++    state.advance(key)
++    return state
++
++
++def snapshot(state: Game) -> dict:
++    return {
++        "tick": state.tick,
++        "rng": state.rng,
++        "grid": ["".join("." if cell else "#" for cell in row) for row in state.hole],
++        "player": list(state.player),
++        "facing": state.facing,
++        "lives": state.lives,
++        "score": state.score,
++        "cooldown": state.cooldown,
++        "gem": list(state.gem) if state.gem is not None else None,
++        "game_over": state.game_over,
++    }
++
++
++def cell_origin(x: int, y: int) -> tuple[int, int]:
++    return x * CELL, HUD_HEIGHT + y * CELL
++
++
++def render(state: Game, surface: pygame.Surface) -> None:
++    draw = pygame.draw.rect
++    draw(surface, HUD_OVER_COLOR if state.game_over else HUD_COLOR, (0, 0, WIDTH, HUD_HEIGHT))
++    draw(surface, GRID_LINE_COLOR, (0, HUD_HEIGHT, WIDTH, HEIGHT - HUD_HEIGHT))
++    for y, row in enumerate(state.hole):
++        for x, is_hole in enumerate(row):
++            left, top = cell_origin(x, y)
++            draw(surface, HOLE_COLOR if is_hole else FLOOR_COLOR, (left, top, CELL - 1, CELL - 1))
++    if state.gem is not None:
++        left, top = cell_origin(*state.gem)
++        draw(surface, GEM_COLOR, (left + 6, top + 6, 8, 8))
++    if not state.game_over:
++        left, top = cell_origin(*state.player)
++        draw(surface, PLAYER_COLOR, (left + 3, top + 3, 14, 14))
++        mx, my = FACING_MARK[state.facing]
++        draw(surface, FACING_COLOR, (left + mx, top + my, 4, 4))
++    for i in range(state.lives):
++        draw(surface, LIFE_COLOR, (4 + 16 * i, 4, 12, 12))
