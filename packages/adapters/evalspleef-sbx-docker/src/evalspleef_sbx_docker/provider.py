@@ -28,6 +28,7 @@ import re
 import time
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
+from pathlib import Path
 from typing import Any
 
 import aiodocker
@@ -56,12 +57,14 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    TemplateRef,
 )
 from evalspleef.spi.secrets import SecretResolver
 
 from .egress import PROXIED_MODES, SCOPE_LABEL, EgressConfig, ManagedEgress
 from .isolation import isolation_profile
 from .sandbox import DockerSandbox
+from .template_build import build_image
 
 _LABEL_KEY_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 _ZERO_DIGEST = "sha256:" + "0" * 64
@@ -221,6 +224,11 @@ class DockerProvider(SandboxProvider):
     def isolation_profile(self) -> IsolationProfile:
         declared = Isolation.L2 if self._runtime == "runsc" else Isolation.L1
         return isolation_profile(declared)
+
+    async def build_template(self, context: Path, tag: str, *, no_cache: bool) -> TemplateRef:
+        """Build a template for this engine (the control plane's Template Builder)."""
+        docker_bin = str(self.config.get("docker_bin", "docker"))
+        return await build_image(docker_bin, self._engine_url, context, tag, no_cache=no_cache)
 
     async def preflight(self) -> dict[str, Any]:
         """Daemon facts used by the scheduler and the host inventory."""
