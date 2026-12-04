@@ -31,9 +31,10 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 from evalspleef.core.events import EventEnvelope, EventType, new_event_id
 from evalspleef.spi.caps import NetMode, RuntimeRequirements
@@ -220,11 +221,14 @@ class LeaseManager:
         verify_root: str | None = None,
         quota_wait_budget_s: float = QUOTA_WAIT_BUDGET_S,
         quota_wait_poll_s: float = QUOTA_WAIT_POLL_S,
+        gateway_url: str | None = None,
     ) -> None:
         """``templates`` maps a plan's OCI template to the one a provider instance boots
         (TECH-DESIGN 7.6); without it every instance gets the plan's template.
         ``verify_root`` is the root the evaluator uploads hidden tests to; ``None`` takes each
-        carrier's declared ``verify_root``."""
+        carrier's declared ``verify_root``. ``gateway_url`` is the gateway address in-sandbox
+        shells call; its host joins the allowlist of their proxied agent sandboxes (FR-SBX-03)."""
+        self._gateway_host = None if gateway_url is None else urlsplit(gateway_url).hostname
         self._providers = providers
         self._verify_root = verify_root
         self._templates = templates
@@ -406,6 +410,13 @@ class LeaseManager:
             network = request.network or NetworkPolicy(
                 mode=requirements.network, allow_hosts=requirements.allow_hosts
             )
+            if (
+                self._gateway_host is not None
+                and requirements.execution_mode == "in-sandbox"
+                and network.mode in (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR)
+                and self._gateway_host not in network.allow_hosts
+            ):
+                network = replace(network, allow_hosts=(*network.allow_hosts, self._gateway_host))
         spec = SandboxSpec(
             trial_id=request.trial_id,
             lease_id=lease_id,

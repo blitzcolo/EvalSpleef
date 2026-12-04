@@ -7,9 +7,15 @@ pids/cpu/memory limits, no host bind mounts and no Docker socket.
 
 Network policy mapping (FR-SBX-03): ``off`` -> the Docker ``none`` network,
 ``full`` -> the default bridge. ``docs_whitelist``/``package_mirror`` need an
-egress proxy: they are only offered when the provider config names an internal
-Docker network (``egress_network``) and the policy carries ``via_proxy``;
-anything else is rejected at create with ``PolicyNotEnforceable``. In those two modes
+egress proxy, from one of two sources:
+
+- ``egress`` (platform-managed, see ``egress.py``): the provider creates an internal
+  network and an egress proxy per trial scope with the policy's allowlist, and removes
+  both when the scope's last sandbox is gone;
+- ``egress_network`` (operator-provided): the operator built the internal network and
+  the proxy, and the policy carries ``via_proxy``.
+
+Anything else is rejected at create with ``PolicyNotEnforceable``. In those two modes
 the proxy address is also exported to the sandbox as ``HTTP(S)_PROXY`` (see
 ``_proxy_env``); the internal network is what makes the proxy the only route out.
 """
@@ -21,6 +27,7 @@ import platform
 import re
 import time
 from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 
 import aiodocker
@@ -52,6 +59,7 @@ from evalspleef.spi.sandbox import (
 )
 from evalspleef.spi.secrets import SecretResolver
 
+from .egress import PROXIED_MODES, SCOPE_LABEL, EgressConfig, ManagedEgress
 from .isolation import isolation_profile
 from .sandbox import DockerSandbox
 
@@ -84,6 +92,13 @@ class DockerProvider(SandboxProvider):
         self._runtime = str(config.get("runtime", "runc"))
         egress_network = config.get("egress_network")
         self._egress_network: str | None = None if egress_network is None else str(egress_network)
+        if egress_network is not None and config.get("egress") is not None:
+            raise SpleefError("docker config sets both 'egress' and 'egress_network'; pick one")
+        self._egress: ManagedEgress | None = (
+            None
+            if config.get("egress") is None
+            else ManagedEgress(instance, EgressConfig.parse(config["egress"]), self.client)
+        )
         self._max_concurrency = _config_int(config, "max_concurrency", 16)
         self._max_lifetime_s = _config_int(config, "max_lifetime_s", 7200)
         self._pids_limit = _config_int(config, "pids_limit", 256)
@@ -101,7 +116,7 @@ class DockerProvider(SandboxProvider):
         self._engine_url = config.get("engine_url")
         host_machine = platform.machine().lower()
         self._host_arch = _ARCH_ALIASES.get(host_machine, Arch.ARM64)
-        self._clients: dict[asyncio.AbstractEventLoop, Any] = {}
+        self._clients: dict[asyncio.AbstractEventLoop, tuple[Any, asyncio.Task[None]]] = {}
         self._sweepers: dict[asyncio.AbstractEventLoop, asyncio.Task[None]] = {}
         self._live: set[str] = set()
         self._pending = 0
@@ -110,23 +125,30 @@ class DockerProvider(SandboxProvider):
     # -- client lifecycle -------------------------------------------------------
 
     def client(self) -> Any:
-        """The aiodocker client bound to the current event loop."""
+        """The aiodocker client bound to the current event loop.
+
+        A guard task on that loop owns the client and closes it when cancelled, either by
+        ``close()`` or by ``asyncio.run``/``asyncio.Runner``, which cancel every pending task
+        when the loop shuts down. A client therefore never outlives its loop unclosed, even
+        when the caller runs each step in a fresh loop and never calls ``close()``.
+        """
         loop = asyncio.get_running_loop()
-        client = self._clients.get(loop)
-        if client is None:
+        entry = self._clients.get(loop)
+        if entry is None:
             if self._engine_url is None:
                 client = aiodocker.Docker()
             else:
                 client = aiodocker.Docker(self._engine_url)
-            self._clients[loop] = client
-        return client
+            entry = (client, loop.create_task(_close_when_cancelled(client)))
+            self._clients[loop] = entry
+        return entry[0]
 
     async def close(self) -> None:
         """Stop the TTL sweepers and release the cached daemon clients.
 
         Sweepers and clients belong to the loop that created them. A loop that is already
-        closed took its tasks and connections with it; a loop running in another thread is
-        asked to do its own cancelling and closing.
+        closed cancelled its guard tasks, and so closed its client, while shutting down; a
+        loop running in another thread is asked to do its own cancelling and closing.
         """
         current = asyncio.get_running_loop()
         for loop, task in list(self._sweepers.items()):
@@ -137,13 +159,13 @@ class DockerProvider(SandboxProvider):
             else:
                 loop.call_soon_threadsafe(task.cancel)
         self._sweepers.clear()
-        for loop, client in list(self._clients.items()):
+        for loop, (_, guard) in list(self._clients.items()):
             if loop.is_closed():
                 continue
             if loop is current:
-                await client.close()
+                await _stop(guard)
             else:
-                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(client.close(), loop))
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(_stop(guard), loop))
         self._clients.clear()
 
     def map_error(self, exc: Exception, sandbox_id: str | None = None) -> SpleefError:
@@ -161,12 +183,21 @@ class DockerProvider(SandboxProvider):
         net_modes = {NetMode.OFF, NetMode.FULL}
         if self._egress_network:
             net_modes |= {NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR}
+        if self._egress is not None:
+            net_modes.add(NetMode.DOCS_WHITELIST)
+            if self._egress.config.mirrors:
+                net_modes.add(NetMode.PACKAGE_MIRROR)
         return SandboxCapabilities(
             os_families=frozenset({OSFamily.LINUX}),
             arches=frozenset({self._host_arch}),
             isolation=Isolation.L2 if self._runtime == "runsc" else Isolation.L1,
             net_modes=frozenset(net_modes),
-            allowlist_kinds=frozenset(),
+            # The managed proxy enforces the policy's own allowlist (hosts, *.wildcards, IPs).
+            allowlist_kinds=(
+                frozenset({"hostname", "wildcard", "ipv4", "ipv6"})
+                if self._egress is not None
+                else frozenset()
+            ),
             dynamic_network_policy=False,
             streaming=True,
             stdin=True,
@@ -309,29 +340,37 @@ class DockerProvider(SandboxProvider):
         try:
             image = await self._ensure_image(spec)
             labels = self._labels(spec)
-            container: Any = None
-            try:
-                container = await self.client().containers.create(
-                    self._container_config(spec, image, labels)
-                )
-                sandbox_id = container.id
-                await container.start()
-            except Exception as exc:
-                message = f"failed to create the sandbox container: {exc}"
-                if container is not None:
-                    try:
-                        await container.delete(force=True)
-                    except Exception as cleanup_exc:
-                        message += (
-                            f"; the created container {container.id} could not be "
-                            f"removed either: {cleanup_exc}"
-                        )
-                raise SandboxCreateError(message) from exc
+            # A failed start removes its container inside the scope, so the scope it
+            # started for is torn down with it.
+            async with self._egress_scope(spec, start=True):
+                sandbox_id = await self._start_container(spec, image, labels)
         finally:
             self._pending -= 1
         self._live.add(sandbox_id)
         self._ensure_sweeper()
         return DockerSandbox(self, sandbox_id, spec)
+
+    async def _start_container(
+        self, spec: SandboxSpec, image: str, labels: Mapping[str, str]
+    ) -> str:
+        container: Any = None
+        try:
+            container = await self.client().containers.create(
+                self._container_config(spec, image, labels)
+            )
+            await container.start()
+        except Exception as exc:
+            message = f"failed to create the sandbox container: {exc}"
+            if container is not None:
+                try:
+                    await container.delete(force=True)
+                except Exception as cleanup_exc:
+                    message += (
+                        f"; the created container {container.id} could not be "
+                        f"removed either: {cleanup_exc}"
+                    )
+            raise SandboxCreateError(message) from exc
+        return str(container.id)
 
     async def list(self, labels: Mapping[str, str]) -> list[dict[str, Any]]:
         """All containers (including stopped) matching every given label."""
@@ -375,6 +414,8 @@ class DockerProvider(SandboxProvider):
                 if not isinstance(mapped, SandboxLost):
                     raise mapped from exc
             reaped += 1
+        if self._egress is not None:
+            await self._egress.remove_unused_scopes()
         return reaped
 
     async def release_sandbox(self, sandbox: DockerSandbox) -> None:
@@ -386,6 +427,15 @@ class DockerProvider(SandboxProvider):
             mapped = self.map_error(exc, sandbox.id)
             if not isinstance(mapped, SandboxLost):
                 raise mapped from exc
+        async with self._egress_scope(sandbox.spec, start=False):
+            pass  # leaving the scope removes its network and proxy once no sandbox is left
+
+    def _egress_scope(self, spec: SandboxSpec, *, start: bool) -> AbstractAsyncContextManager[None]:
+        """Hold the managed egress scope of ``spec``; a no-op without one."""
+        scope = None if self._egress is None else self._egress.sandbox_scope(spec)
+        if self._egress is None or scope is None:
+            return nullcontext()
+        return self._egress.hold(scope.id, start=scope if start else None)
 
     # -- spec validation and container config --------------------------------------
 
@@ -434,11 +484,13 @@ class DockerProvider(SandboxProvider):
                     f"of the built-in mounts {sorted(builtin)}"
                 )
         policy = spec.network
-        if policy.mode in (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR):
-            if not self._egress_network or not policy.via_proxy:
+        if policy.mode in PROXIED_MODES:
+            if self._egress is not None:
+                self._egress.validate(policy)
+            elif not self._egress_network or not policy.via_proxy:
                 raise PolicyNotEnforceable(
-                    f"network mode {policy.mode.value!r} needs an egress proxy: set "
-                    "config 'egress_network' and pass policy.via_proxy"
+                    f"network mode {policy.mode.value!r} needs an egress proxy: set config "
+                    "'egress', or 'egress_network' and pass policy.via_proxy"
                 )
         elif policy.allow_hosts or policy.allow_cidrs:
             raise PolicyNotEnforceable(
@@ -452,6 +504,9 @@ class DockerProvider(SandboxProvider):
             return "none"
         if policy.mode == NetMode.FULL:
             return "bridge"
+        scope = None if self._egress is None else self._egress.sandbox_scope(spec)
+        if scope is not None:
+            return ManagedEgress.network_name(scope.id)
         assert self._egress_network is not None  # validated in _validate_spec
         return self._egress_network
 
@@ -464,10 +519,13 @@ class DockerProvider(SandboxProvider):
     def _proxy_env(self, spec: SandboxSpec) -> dict[str, str]:
         """Proxy variables for the proxied modes; empty for ``off`` and ``full``."""
         policy = spec.network
-        if policy.mode not in (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR):
+        if policy.mode not in PROXIED_MODES:
             return {}
-        assert policy.via_proxy is not None  # validated in _validate_spec
-        url = self._proxy_url(policy.via_proxy)
+        if self._egress is not None:
+            url = ManagedEgress.proxy_url
+        else:
+            assert policy.via_proxy is not None  # validated in _validate_spec
+            url = self._proxy_url(policy.via_proxy)
         loopback = "localhost,127.0.0.1,::1"
         return {
             "HTTP_PROXY": url,
@@ -482,6 +540,9 @@ class DockerProvider(SandboxProvider):
         labels = dict(spec.labels)
         labels["spleef.provider"] = self.instance
         labels["spleef.expires_at"] = str(int(time.time()) + spec.max_lifetime_s)
+        scope = None if self._egress is None else self._egress.sandbox_scope(spec)
+        if scope is not None:
+            labels[SCOPE_LABEL] = scope.id
         for key in labels:
             if not _LABEL_KEY_RE.match(key):
                 raise SandboxCreateError(f"invalid docker label key: {key!r}")
@@ -598,6 +659,20 @@ class DockerProvider(SandboxProvider):
                     await self.client().containers.container(summary["id"]).delete(force=True)
                 except Exception:
                     continue
+        if self._egress is not None:
+            await self._egress.remove_unused_scopes()
+
+
+async def _close_when_cancelled(client: Any) -> None:
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await client.close()
+
+
+async def _stop(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 def _config_int(config: Mapping[str, Any], key: str, default: int) -> int:

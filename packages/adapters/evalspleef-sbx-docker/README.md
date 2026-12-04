@@ -22,7 +22,8 @@ on native Linux dockerd is designed to be identical but is not verified here.
 | key | default | meaning |
 | --- | --- | --- |
 | `runtime` | `runc` | container runtime; `runsc` (gVisor) raises the declared isolation to L2 |
-| `egress_network` | unset | name of an internal Docker network used for `docs_whitelist` / `package_mirror` policies that carry `via_proxy` |
+| `egress_network` | unset | operator mode: name of an existing internal Docker network used for `docs_whitelist` / `package_mirror` policies that carry `via_proxy` |
+| `egress` | unset | platform-managed egress (mapping, see below); the provider creates the internal network and the proxy itself. Mutually exclusive with `egress_network` |
 | `max_concurrency` | 16 | live sandboxes at a time; excess `create` calls raise `QuotaExceeded` |
 | `max_lifetime_s` | 7200 | capability ceiling for `spec.max_lifetime_s` |
 | `pids_limit` | 256 | container `pids.max` |
@@ -45,10 +46,12 @@ Every container is created with:
   background sweep destroys expired containers
 
 Network policy mapping (FR-SBX-03): `off` → Docker `none` network,
-`full` → default bridge. `docs_whitelist`/`package_mirror` are only offered
-when `egress_network` is configured and the policy carries `via_proxy`
-(allowlist enforcement and URL logging live in the egress proxy, ADR-v3-07);
-every other allowlist combination is rejected at create with
+`full` → default bridge. `docs_whitelist`/`package_mirror` run through an
+egress proxy from one of two sources: the provider config's `egress` section
+(the platform creates the internal network and the proxy per trial scope), or an
+operator-provided `egress_network` plus a policy that carries `via_proxy`
+(allowlist enforcement and URL logging live in the egress proxy, ADR-v3-07).
+Every other combination is rejected at create with
 `PolicyNotEnforceable` — the provider never degrades silently.
 
 In the two proxied modes the provider also exports the proxy to the sandbox as
@@ -60,7 +63,42 @@ Precedence: the policy wins, so these names replace same-named entries in
 The variables only steer well-behaved clients; what actually enforces the policy
 is the network topology below.
 
-## Egress topology (docs_whitelist / package_mirror)
+## Platform-managed egress (`egress`)
+
+With an `egress` section the provider runs the proxy itself, per **trial scope**
+(one trial id and one network policy; all sandboxes of that trial with the same
+policy share it). The scope unit is a trial, not a batch, because the proxy
+stamps a single `trial_id` on every audit line: a proxy shared across trials
+would misattribute requests. For each scope the provider creates an internal
+Docker network `spleef-egress-<scope>` and a proxy container
+`spleef-egress-<scope>-proxy` from the egress image, dual-homed on the internal
+network (alias `egress-proxy`, port 3128) and on `upstream_network`. Both carry
+the labels `spleef.egress.provider=<instance>` and `spleef.egress.scope=<scope>`;
+proxies never carry `spleef.provider`, so sandbox listing, reaping and the TTL
+sweep do not count them as sandboxes.
+
+```yaml
+sandbox_instances:
+  local:
+    adapter: docker
+    config:
+      egress:
+        image: spleef-egress:latest        # built from deploy/docker/egress.Dockerfile
+        log_dir: /var/lib/spleef/egress    # host dir; audit logs are copied here per scope
+        upstream_network: bridge           # network the proxy uses to reach upstreams
+        mirrors: {pip: http://pypi-mirror.internal:8080}   # package_mirror only
+        ready_timeout_s: 30
+```
+
+The policy's `allow_hosts` becomes the proxy's allowlist (plus the gateway host
+when the control plane leases an in-sandbox agent shell), so `via_proxy` must be
+unset and `allow_cidrs` is refused. `package_mirror` needs `mirrors`. The scope
+is torn down when its last sandbox is destroyed, after a failed create, and by
+`reap()`/the TTL sweep when its sandboxes vanished without a destroy; before the
+proxy is removed its `url.jsonl`/`dns.jsonl` are copied to
+`<log_dir>/<scope>/`, outside every sandbox.
+
+## Egress topology (operator-provided `egress_network`)
 
 The sandbox joins an internal Docker network (no gateway), and the proxy
 container sits on that network and on an ordinary origin network, so the proxy
@@ -88,9 +126,12 @@ decides.
 Verified on a real Docker Desktop daemon by `tests/egress_docker/`: an
 allowlisted host is served through the proxy, a blocked host gets 403 with a
 `blocked_reason` and an audit line, direct connections that skip the proxy fail
-with `ENETUNREACH`, and a `CONNECT` tunnel to an allowlisted `host:80` works.
-Not verified: HTTPS upstreams (TLS `CONNECT` to port 443), native Linux dockerd,
-and package mirror rewriting inside containers.
+with `ENETUNREACH`, `CONNECT` tunnels to allowlisted hosts work including HTTPS
+to a TLS upstream, off-list `CONNECT` is refused and audited, and `package_mirror`
+rewrites registry requests to the configured mirror inside a container. The
+managed tests create two sandboxes with no pre-built network and assert the
+networks and proxies are gone afterwards. Not verified: native Linux dockerd.
+See `docs/evidence/egress-per-run.md`.
 
 ## exec, timeouts and files
 

@@ -116,15 +116,25 @@ async def test_failed_start_leaves_no_container(provider, spec_factory) -> None:
 
 
 async def test_close_survives_a_loop_that_is_already_closed(provider, spec_factory) -> None:
-    loop = asyncio.new_event_loop()
-
     async def create_and_destroy() -> None:
         sandbox = await provider.create(spec_factory("close-check"))
         await sandbox.destroy()
 
-    await asyncio.to_thread(loop.run_until_complete, create_and_destroy())
-    loop.close()
+    await asyncio.to_thread(asyncio.run, create_and_destroy())
     await provider.close()
+
+
+def test_a_client_is_closed_when_its_loop_shuts_down() -> None:
+    """One loop per step (the conformance kit runs each case in ``asyncio.run``) and no
+    ``close()``: every per-loop client must still be closed, not left to warn at GC."""
+    provider = DockerProvider("loop-bound", {}, _Secrets())
+
+    async def bind() -> object:
+        return provider.client()
+
+    clients = [asyncio.run(bind()), asyncio.run(bind())]
+    assert clients[0] is not clients[1]
+    assert [client.session.closed for client in clients] == [True, True]
 
 
 async def test_fail_next_create(provider, spec_factory) -> None:

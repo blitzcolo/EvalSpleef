@@ -2,257 +2,163 @@
 
 Layout (all objects carry the ``spleef-egresslane`` label and name prefix):
 
-    sandbox --(internal net)--> proxy --(origin net)--> docs.test / blocked.test
+    sandbox --(internal net)--> proxy --(origin net)--> docs.test / blocked.test / tls.test
+                                                        pypi-mirror.test / gateway.test
 
 The internal network has no gateway, so the proxy is the sandbox's only route out. The proxy
 runs from ``spleef-egresslane-proxy:test`` when it can be built from
 ``deploy/docker/egress.Dockerfile``; without registry access that build cannot resolve its
 base images, so the fixture falls back to the workspace packages bind-mounted read-only into
 a ``python:3.12-slim`` container.
+
+Two provider configurations use the same origins: ``provider`` names the hand-built internal
+network (operator-provided ``egress_network``), ``managed_provider`` has none and lets the
+adapter create the internal network and the proxy per trial scope (``egress``). The objects
+the adapter creates carry its own ``spleef.egress.provider=<INSTANCE>`` label.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
-import queue
 import shutil
 import subprocess
+import sys
 import tempfile
-import threading
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from evalspleef_sbx_docker.provider import DockerProvider
 
-from evalspleef.spi.caps import Arch, NetMode, OSFamily
-from evalspleef.spi.sandbox import NetworkPolicy, Resources, Sandbox, SandboxSpec, TemplateRef
-
-PREFIX = "spleef-egresslane"
-LABEL = f"{PREFIX}=1"
-BASE_IMAGE = "python:3.12-slim"
-PROXY_IMAGE = f"{PREFIX}-proxy:test"
-SANDBOX_IMAGE = f"{PREFIX}-sandbox:test"
-PROXY_ALIAS = "egress-proxy"
-PROXY_PORT = 3128
-DOCS_MARKER = "docs-test-marker"
-BLOCKED_MARKER = "blocked-test-marker"
-ROOT = Path(__file__).resolve().parents[2]
-
-_ORIGIN_SERVER = """
-import http.server, sys
-marker = sys.argv[1].encode()
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(marker)))
-        self.end_headers()
-        self.wfile.write(marker)
-    def log_message(self, *args):
-        pass
-server = http.server.ThreadingHTTPServer(("0.0.0.0", 80), Handler)
-print("origin-ready", flush=True)
-server.serve_forever()
-"""
-
-_SANDBOX_DOCKERFILE = f"""\
-FROM {BASE_IMAGE}
-RUN useradd --create-home --uid 1000 --shell /bin/sh agent \
- && mkdir -p /workspace && chown -R agent:agent /workspace /home/agent
-USER agent
-"""
+from evalspleef.control.events import open_event_store
+from evalspleef.control.leases import LeaseManager
+from evalspleef.control.store import connect, migrate
+from evalspleef.control.store.repos import SandboxLeaseRepository
+from evalspleef.spi.caps import NetMode
+from evalspleef.spi.sandbox import Sandbox, SandboxProvider, SandboxSpec
 
 
-def docker(*args: str, check: bool = True, timeout: float = 120) -> str:
-    result = subprocess.run(
-        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+def _load_support() -> Any:
+    """The sibling helpers module; importlib test collection gives no sibling imports."""
+    spec = importlib.util.spec_from_file_location(
+        "egress_support", Path(__file__).with_name("support.py")
     )
-    if check and result.returncode != 0:
-        raise RuntimeError(f"docker {' '.join(args)} failed: {result.stderr.strip()[:500]}")
-    return result.stdout
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module through sys.modules
+    spec.loader.exec_module(module)
+    return module
 
 
-def docker_available() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    try:
-        result = subprocess.run(["docker", "info"], capture_output=True, timeout=15, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
-
-
-def wait_for_log(container: str, needle: str, timeout_s: float = 60) -> None:
-    """Block until ``needle`` shows up in the container log; no sleeping, bounded wait."""
-    process = subprocess.Popen(
-        ["docker", "logs", "--follow", container],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    lines: queue.Queue[str | None] = queue.Queue()
-
-    def pump() -> None:
-        assert process.stdout is not None
-        for line in process.stdout:
-            lines.put(line)
-        lines.put(None)
-
-    threading.Thread(target=pump, daemon=True).start()
-    seen: list[str] = []
-    try:
-        while True:
-            try:
-                line = lines.get(timeout=timeout_s)
-            except queue.Empty:
-                raise TimeoutError(f"{container}: no {needle!r} in log: {seen}") from None
-            if line is None:
-                raise RuntimeError(f"{container} exited before {needle!r}: {seen}")
-            seen.append(line)
-            if needle in line:
-                return
-    finally:
-        process.kill()
-        process.wait()
-
-
-def container_ip(container: str, network: str) -> str:
-    template = '{{(index .NetworkSettings.Networks "' + network + '").IPAddress}}'
-    return docker("inspect", "-f", template, container).strip()
-
-
-@dataclass(frozen=True)
-class Topology:
-    internal_net: str
-    origin_net: str
-    proxy: str
-    proxy_via: str
-    origin_ip: str  # docs.test on the origin network
-    origin_bridge_ip: str  # docs.test on the default bridge, a path that skips the proxy
-    proxy_image_built: bool
-    docs_marker: str = DOCS_MARKER
-    blocked_marker: str = BLOCKED_MARKER
-
-    def proxy_url_log(self) -> list[dict[str, Any]]:
-        text = docker("exec", self.proxy, "cat", "/tmp/url.jsonl", check=False)
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
-
-
-def _try_build_proxy_image() -> bool:
-    result = subprocess.run(
-        [
-            "docker", "build", "--label", LABEL, "-t", PROXY_IMAGE,
-            "-f", str(ROOT / "deploy/docker/egress.Dockerfile"), str(ROOT),
-        ],
-        capture_output=True, text=True, timeout=600, check=False,
-    )  # fmt: skip
-    return result.returncode == 0
-
-
-def _remove_lane_objects() -> None:
-    containers = docker("ps", "-aq", "--filter", f"label={LABEL}", check=False).split()
-    if containers:
-        docker("rm", "-f", *containers, check=False)
-    networks = docker("network", "ls", "-q", "--filter", f"label={LABEL}", check=False).split()
-    if networks:
-        docker("network", "rm", *networks, check=False)
-    for image in (PROXY_IMAGE, SANDBOX_IMAGE):
-        docker("rmi", "-f", image, check=False)
+S = _load_support()
 
 
 @pytest.fixture(scope="session")
-def topology() -> Iterator[Topology]:
-    if not docker_available():
+def topology() -> Iterator[Any]:
+    if not S.docker_available():
         pytest.skip("no working local Docker daemon")
     run_id = uuid.uuid4().hex[:8]
-    workdir = Path(tempfile.mkdtemp(prefix=f"{PREFIX}-"))
+    workdir = Path(tempfile.mkdtemp(prefix=f"{S.PREFIX}-"))
     try:
         if subprocess.run(
-            ["docker", "image", "inspect", BASE_IMAGE], capture_output=True, check=False
+            ["docker", "image", "inspect", S.BASE_IMAGE], capture_output=True, check=False
         ).returncode:
-            docker("pull", BASE_IMAGE, timeout=600)
+            S.docker("pull", S.BASE_IMAGE, timeout=600)
         (workdir / "sandbox").mkdir()
-        (workdir / "sandbox" / "Dockerfile").write_text(_SANDBOX_DOCKERFILE, encoding="utf-8")
-        docker(
-            "build", "--label", LABEL, "-t", SANDBOX_IMAGE, str(workdir / "sandbox"), timeout=600
+        (workdir / "sandbox" / "Dockerfile").write_text(S.SANDBOX_DOCKERFILE, encoding="utf-8")
+        S.docker(
+            "build",
+            "--label",
+            S.LABEL,
+            "-t",
+            S.SANDBOX_IMAGE,
+            str(workdir / "sandbox"),
+            timeout=600,
         )
 
-        internal_net = f"{PREFIX}-internal-{run_id}"
-        origin_net = f"{PREFIX}-origin-{run_id}"
-        docker("network", "create", "--internal", "--label", LABEL, internal_net)
-        docker("network", "create", "--label", LABEL, origin_net)
+        internal_net = f"{S.PREFIX}-internal-{run_id}"
+        origin_net = f"{S.PREFIX}-origin-{run_id}"
+        S.docker("network", "create", "--internal", "--label", S.LABEL, internal_net)
+        S.docker("network", "create", "--label", S.LABEL, origin_net)
 
+        cert, key = S.self_signed(workdir, "tls.test")
         origins: dict[str, str] = {}
-        for host, marker in (("docs.test", DOCS_MARKER), ("blocked.test", BLOCKED_MARKER)):
-            name = f"{PREFIX}-{host.split('.')[0]}-{run_id}"
-            docker(
-                "run", "-d", "--name", name, "--label", LABEL, "--network", origin_net,
-                "--network-alias", host, BASE_IMAGE, "python", "-u", "-c", _ORIGIN_SERVER, marker,
+        for host, marker, tls_env in (
+            ("docs.test", S.DOCS_MARKER, []),
+            ("blocked.test", S.BLOCKED_MARKER, []),
+            ("tls.test", S.TLS_MARKER, ["-e", f"TLS_CERT={cert}", "-e", f"TLS_KEY={key}"]),
+            ("pypi-mirror.test", S.MIRROR_MARKER, []),
+            ("gateway.test", S.GATEWAY_MARKER, []),
+        ):
+            name = f"{S.PREFIX}-{host.split('.')[0]}-{run_id}"
+            S.docker(
+                "run", "-d", "--name", name, "--label", S.LABEL, "--network", origin_net,
+                "--network-alias", host, *tls_env,
+                S.BASE_IMAGE, "python", "-u", "-c", S.ORIGIN_SERVER, marker,
             )  # fmt: skip
             origins[host] = name
         # docs.test is also on the default bridge: a direct path that skips the proxy.
-        docker("network", "connect", "bridge", origins["docs.test"])
+        S.docker("network", "connect", "bridge", origins["docs.test"])
         for name in origins.values():
-            wait_for_log(name, "origin-ready")
+            S.wait_for_log(name, "origin-ready")
 
         policy_dir = workdir / "policy"
         policy_dir.mkdir()
         (policy_dir / "policy.yaml").write_text(
             yaml.safe_dump({"mode": "docs_whitelist", "allow": ["docs.test"]}), encoding="utf-8"
         )
-        proxy_name = f"{PREFIX}-proxy-{run_id}"
-        proxy_built = _try_build_proxy_image()
-        listen = f"0.0.0.0:{PROXY_PORT}"
+        proxy_name = f"{S.PREFIX}-proxy-{run_id}"
+        proxy_built = S.try_build_proxy_image()
+        listen = f"0.0.0.0:{S.PROXY_PORT}"
         if proxy_built:
             run_args = [
-                PROXY_IMAGE, "--policy", "/policy/policy.yaml", "--listen", listen,
+                S.PROXY_IMAGE, "--policy", "/policy/policy.yaml", "--listen", listen,
                 "--log-dir", "/tmp", "--trial-id", "egress-docker",
             ]  # fmt: skip
             mounts = ["-v", f"{policy_dir}:/policy:ro"]
         else:
             deps = workdir / "deps"
             deps.mkdir()
-            shutil.copytree(Path(yaml.__file__).parent, deps / "yaml", ignore=_skip_native)
+            shutil.copytree(Path(yaml.__file__).parent, deps / "yaml", ignore=S.skip_native)
             mounts = [
                 "-v", f"{policy_dir}:/policy:ro",
-                "-v", f"{ROOT / 'packages/evalspleef-egress/src'}:/opt/egress-src:ro",
-                "-v", f"{ROOT / 'packages/evalspleef-spi/src'}:/opt/spi-src:ro",
+                "-v", f"{S.ROOT / 'packages/evalspleef-egress/src'}:/opt/egress-src:ro",
+                "-v", f"{S.ROOT / 'packages/evalspleef-spi/src'}:/opt/spi-src:ro",
                 "-v", f"{deps}:/opt/deps:ro",
                 "-e", "PYTHONPATH=/opt/egress-src:/opt/spi-src:/opt/deps",
             ]  # fmt: skip
             run_args = [
-                BASE_IMAGE, "python", "-u", "-c",
+                S.BASE_IMAGE, "python", "-u", "-c",
                 "import sys; from evalspleef.egress.cli import main; main(sys.argv[1:])",
                 "--policy", "/policy/policy.yaml", "--listen", listen,
                 "--log-dir", "/tmp", "--trial-id", "egress-docker",
             ]  # fmt: skip
-        docker(
-            "run", "-d", "--name", proxy_name, "--label", LABEL, "--network", origin_net,
+        S.docker(
+            "run", "-d", "--name", proxy_name, "--label", S.LABEL, "--network", origin_net,
             *mounts, *run_args,
         )  # fmt: skip
-        docker("network", "connect", "--alias", PROXY_ALIAS, internal_net, proxy_name)
-        wait_for_log(proxy_name, "spleef-egress listening")
+        S.docker("network", "connect", "--alias", S.PROXY_ALIAS, internal_net, proxy_name)
+        S.wait_for_log(proxy_name, "spleef-egress listening")
 
-        yield Topology(
+        yield S.Topology(
             internal_net=internal_net,
             origin_net=origin_net,
             proxy=proxy_name,
-            proxy_via=f"{PROXY_ALIAS}:{PROXY_PORT}",
-            origin_ip=container_ip(origins["docs.test"], origin_net),
-            origin_bridge_ip=container_ip(origins["docs.test"], "bridge"),
+            proxy_via=f"{S.PROXY_ALIAS}:{S.PROXY_PORT}",
+            origin_ip=S.container_ip(origins["docs.test"], origin_net),
+            origin_bridge_ip=S.container_ip(origins["docs.test"], "bridge"),
             proxy_image_built=proxy_built,
+            tls_ca=cert,
+            egress_log_dir=workdir / "egress-logs",
         )
     finally:
-        _remove_lane_objects()
+        S.remove_lane_objects()
         shutil.rmtree(workdir, ignore_errors=True)
-
-
-def _skip_native(_directory: str, names: list[str]) -> list[str]:
-    return [name for name in names if name.endswith((".so", ".pyc")) or name == "__pycache__"]
 
 
 class _Secrets:
@@ -261,7 +167,7 @@ class _Secrets:
 
 
 @pytest.fixture
-async def provider(topology: Topology) -> AsyncIterator[DockerProvider]:
+async def provider(topology: Any) -> AsyncIterator[DockerProvider]:
     instance = DockerProvider(
         "egresslane",
         {
@@ -279,34 +185,115 @@ async def provider(topology: Topology) -> AsyncIterator[DockerProvider]:
 
 
 @pytest.fixture
-async def make_sandbox(
-    provider: DockerProvider, topology: Topology
-) -> AsyncIterator[Callable[..., Any]]:
+async def managed_provider(topology: Any) -> AsyncIterator[DockerProvider]:
+    if not topology.proxy_image_built:
+        pytest.fail("the managed egress needs the shipped proxy image, which did not build")
+    instance = DockerProvider(
+        S.INSTANCE,
+        {
+            "egress": {
+                "image": S.PROXY_IMAGE,
+                "log_dir": str(topology.egress_log_dir),
+                "upstream_network": topology.origin_net,
+                "mirrors": {"pip": S.MIRROR_URL},
+            },
+            "max_concurrency": 4,
+            "pids_limit": 64,
+            "ttl_sweep_interval_s": 3600,
+        },
+        _Secrets(),
+    )
+    try:
+        yield instance
+    finally:
+        await instance.close()
+
+
+async def _destroy_all(created: list[Sandbox]) -> None:
+    for sandbox in created:
+        try:
+            await sandbox.destroy()
+        except Exception:
+            continue  # the session teardown removes anything left by label
+
+
+@pytest.fixture
+async def make_sandbox(provider: DockerProvider) -> AsyncIterator[Callable[..., Any]]:
     created: list[Sandbox] = []
 
     async def make(mode: NetMode, *, via_proxy: str | None = None) -> Sandbox:
-        trial = f"egress-{uuid.uuid4().hex[:8]}"
-        spec = SandboxSpec(
-            trial_id=trial,
-            lease_id=f"lease-{trial}",
-            role="agent",
-            os=OSFamily.LINUX,
-            arch=Arch.ARM64,
-            template=TemplateRef(kind="oci", ref=SANDBOX_IMAGE, digest="sha256:" + "0" * 64),
-            resources=Resources(cpus=1, memory_mb=256, disk_mb=256),
-            network=NetworkPolicy(mode=mode, via_proxy=via_proxy),
-            max_lifetime_s=600,
-            labels={PREFIX: "1", "trial": trial},
-        )
-        sandbox = await provider.create(spec)
+        sandbox = await provider.create(S.sandbox_spec(mode, via_proxy=via_proxy))
         created.append(sandbox)
         return sandbox
 
     try:
         yield make
     finally:
-        for sandbox in created:
-            try:
-                await sandbox.destroy()
-            except Exception:
-                continue  # the session teardown removes anything left by label
+        await _destroy_all(created)
+
+
+@pytest.fixture
+async def make_managed(managed_provider: DockerProvider) -> AsyncIterator[Callable[..., Any]]:
+    created: list[Sandbox] = []
+
+    async def make(spec: SandboxSpec) -> Sandbox:
+        sandbox = await managed_provider.create(spec)
+        created.append(sandbox)
+        return sandbox
+
+    try:
+        yield make
+    finally:
+        await _destroy_all(created)
+
+
+@pytest.fixture
+def lane() -> SimpleNamespace:
+    """This module's constants and helpers, for test modules (they cannot import conftest)."""
+    return SimpleNamespace(
+        instance=S.INSTANCE,
+        sandbox_image=S.SANDBOX_IMAGE,
+        tls_marker=S.TLS_MARKER,
+        mirror_marker=S.MIRROR_MARKER,
+        gateway_marker=S.GATEWAY_MARKER,
+        egress_objects=S.egress_objects,
+        managed_url_log=S.managed_url_log,
+        sandbox_spec=S.sandbox_spec,
+        scope_of=S.scope_of,
+    )
+
+
+@pytest.fixture
+def probe() -> Callable[..., Any]:
+    async def run(sandbox: Sandbox, name: str, *args: str) -> dict[str, Any]:
+        result = await sandbox.exec(["python", "-c", S.PROBES[name], *args], timeout_s=30)
+        assert result.exit_code == 0, result.stderr.decode()
+        reply: dict[str, Any] = json.loads(result.stdout.decode())
+        return reply
+
+    return run
+
+
+class _Providers:
+    def __init__(self, provider: SandboxProvider) -> None:
+        self._instances = {provider.instance: provider}
+
+    def sandbox_instance(self, name: str) -> SandboxProvider:
+        return self._instances[name]
+
+    def sandbox_instances(self) -> dict[str, SandboxProvider]:
+        return self._instances
+
+
+@pytest.fixture
+async def lease_manager(managed_provider: DockerProvider) -> AsyncIterator[LeaseManager]:
+    """The control plane's lease manager over the managed provider, told the gateway URL."""
+    db = await connect("sqlite:///:memory:")
+    await migrate(db)
+    events = await open_event_store("sqlite:///:memory:")
+    yield LeaseManager(
+        _Providers(managed_provider),
+        SandboxLeaseRepository(db),
+        events,
+        gateway_url=S.GATEWAY_URL,
+    )

@@ -214,6 +214,25 @@ async def test_verifier_network_is_off_even_when_the_task_allows_network(env, re
     assert policy.allow_hosts == ()
 
 
+@pytest.mark.parametrize(
+    ("execution_mode", "expected"),
+    [("in-sandbox", ("pypi.org", "gw.example")), ("remote-tools", ("pypi.org",))],
+)
+async def test_in_sandbox_shells_may_reach_the_gateway_through_the_proxy(
+    env, request_for, execution_mode: str, expected: tuple[str, ...]
+) -> None:
+    proxied = replace(
+        request_for().requirements,
+        network=NetMode.DOCS_WHITELIST,
+        allow_hosts=("pypi.org",),
+        execution_mode=execution_mode,
+    )
+    manager = env.make_manager(gateway_url="https://gw.example:8443/v1")
+
+    async with manager.lease(request_for(requirements=proxied)) as agent:
+        assert mock_sandbox(agent.sandbox).spec.network.allow_hosts == expected
+
+
 async def test_verifier_cannot_ask_for_network(env, request_for) -> None:
     request = request_for(role="verifier", network=NetworkPolicy(mode=NetMode.FULL))
 

@@ -41,7 +41,8 @@ def _entries() -> dict[str, InvariantEntry]:
         ),
         "I4": InvariantEntry(
             how="every container gets a private network namespace; NetMode.OFF maps "
-            "to the Docker 'none' network so there is no external egress",
+            "to the Docker 'none' network so there is no external egress; proxied modes "
+            "join an internal network whose only other member is the egress proxy",
             probe="$ test ! -e /sys/class/net/docker0",
         ),
         "I5": InvariantEntry(
@@ -104,12 +105,14 @@ def _entries() -> dict[str, InvariantEntry]:
             probe="judge session is unique per trial",
         ),
         "I16": InvariantEntry(
-            how="docs_whitelist/package_mirror are only offered when the provider "
-            "config names an egress network and the policy carries via_proxy, so all "
-            "allowlisted traffic flows through the logging egress proxy; full "
-            "networking stays platform-logged",
-            probe="the egress proxy's url.jsonl has one line per request; direct "
-            "egress bypass is not offered",
+            how="docs_whitelist/package_mirror run through the logging egress proxy: with "
+            "config 'egress' the provider creates an internal network and a proxy per trial "
+            "with the policy's allowlist (the control plane adds the gateway host for "
+            "in-sandbox shells) and removes both after the trial's last sandbox, saving "
+            "url.jsonl/dns.jsonl outside the sandbox; with an operator 'egress_network' the "
+            "policy must carry via_proxy; full networking stays platform-logged",
+            probe="the egress proxy's url.jsonl has one line per request, CONNECT included; "
+            "a direct connection from a proxied sandbox has no route",
         ),
     }
 

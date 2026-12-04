@@ -716,12 +716,16 @@ class AppContext:
         return self._probe_runner
 
     def lease_manager(self) -> LeaseManager:
+        gateway = self.providers_config().gateway
+        public_url = gateway.public_url if gateway is not None else None
+        internal_url = gateway.internal_url if gateway is not None else None
         return LeaseManager(
             self.providers,
             self.lease_rows,
             self.events,
             templates=self.carrier_template,
             verify_root=self.verify_root(),
+            gateway_url=public_url or self.settings.gateway_url or internal_url,
         )
 
     def verify_root(self) -> str:
