@@ -49,12 +49,14 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    TemplateRef,
 )
 from evalspleef.spi.secrets import SecretResolver
 
 from ._cli import ContainerCLI
 from .isolation import isolation_profile
 from .sandbox import AppleContainerSandbox
+from .template_build import build_image
 
 _ZERO_DIGEST = "sha256:" + "0" * 64
 _LABEL_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -136,6 +138,11 @@ class AppleContainerProvider(SandboxProvider):
 
     def isolation_profile(self) -> IsolationProfile:
         return isolation_profile(Isolation.L3)
+
+    async def build_template(self, context: Path, tag: str, *, no_cache: bool) -> TemplateRef:
+        """Build a template into this host's image store (the control plane's Template
+        Builder)."""
+        return await build_image(self.cli, context, tag, no_cache=no_cache)
 
     async def preflight(self) -> dict[str, Any]:
         """CLI version and host facts for the host inventory."""
