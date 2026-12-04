@@ -37,4 +37,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD python3 -c "import evalspleef.control" || exit 1
 
 ENTRYPOINT ["spleef"]
-CMD ["--help"]
+# The resident control-plane service; any other spleef command overrides it.
+CMD ["service", "serve"]

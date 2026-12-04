@@ -74,7 +74,9 @@ services:
     image: evalspleef/control:latest
     restart: unless-stopped
     environment:
-      DATABASE_URL: ${SPLEEF_GATEWAY_STORE:-postgresql://evalspleef:evalspleef_dev_pw@postgres:5432/evalspleef}
+      # The resident service: store, events and the leader lease all live in Postgres.
+      SPLEEF_STORE_URL: ${SPLEEF_STORE_URL:-postgresql://evalspleef:evalspleef_dev_pw@postgres:5432/evalspleef}
+      SPLEEF_STATE_DIR: /var/lib/evalspleef
       SPLEEF_GATEWAY_ADMIN_TOKEN: ${SPLEEF_GATEWAY_ADMIN_TOKEN:-dev_admin_token}
       SPLEEF_GATEWAY_ADMIN_URL: http://gateway:8391
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-grpc}
@@ -86,9 +88,13 @@ services:
         condition: service_started
     volumes:
       - logs_data:/var/log/evalspleef
+      - control_state:/var/lib/evalspleef
+      # models.yaml / providers.yaml; without providers.yaml the reap and endpoint duties are off.
+      - ${SPLEEF_CONFIG_DIR:-../../config}:/home/spleef/config:ro
     networks:
       - internal
-    command: ["--help"]
+    stop_grace_period: 30s
+    command: ["service", "serve"]
 
   egress:
     build:
@@ -156,3 +162,4 @@ volumes:
   postgres_data:
   minio_data:
   logs_data:
+  control_state:
