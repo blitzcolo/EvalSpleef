@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
+from typing import get_args
 
 import pytest
 from evalspleef_sbx_device_pool.perf import FakeSystemProbe, PerfHostProvider
 
 from evalspleef.spi.caps import Arch, NetMode, OSFamily
 from evalspleef.spi.errors import (
+    CapabilityNotSupported,
     QuotaExceeded,
     SandboxCreateError,
 )
-from evalspleef.spi.sandbox import NetworkPolicy, Resources, SandboxSpec, TemplateRef
+from evalspleef.spi.sandbox import NetworkPolicy, Resources, SandboxSpec, TemplateKind, TemplateRef
 
 from .conftest import DummySecrets
 
@@ -29,6 +32,18 @@ def _make_perf_spec(trial_id: str = "p-1", lease_id: str = "pl-1") -> SandboxSpe
         network=NetworkPolicy(mode=NetMode.OFF),
         labels={"batch": "perf-b1", "trial": trial_id},
     )
+
+
+@pytest.mark.asyncio
+async def test_perf_host_declares_the_template_kind_it_boots() -> None:
+    provider = PerfHostProvider(
+        "perf-kinds", {}, DummySecrets(), system_probe=FakeSystemProbe(load1=0.1)
+    )
+    spec = _make_perf_spec()
+    assert spec.template.kind in provider.capabilities().template_kinds
+    for kind in sorted(set(get_args(TemplateKind)) - provider.capabilities().template_kinds):
+        with pytest.raises(CapabilityNotSupported, match="templates, got"):
+            await provider.create(replace(spec, template=replace(spec.template, kind=kind)))
 
 
 @pytest.mark.asyncio

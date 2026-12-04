@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import tempfile
+from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from evalspleef_sbx_device_pool.provider import DevicePool, DevicePoolProvider
@@ -15,7 +17,7 @@ from evalspleef.spi.errors import (
     QuotaExceeded,
     TransferError,
 )
-from evalspleef.spi.sandbox import NetworkPolicy, Resources, SandboxSpec, TemplateRef
+from evalspleef.spi.sandbox import NetworkPolicy, Resources, SandboxSpec, TemplateKind, TemplateRef
 
 from .conftest import DummySecrets
 
@@ -38,6 +40,23 @@ def _make_spec(
         network=NetworkPolicy(mode=net_mode, allow_hosts=allow_hosts),
         labels={"batch": "b1", "trial": trial_id},
     )
+
+
+@pytest.mark.asyncio
+async def test_device_pool_declares_the_template_kind_it_boots(fake_hdc_dir: Path) -> None:
+    provider = DevicePoolProvider(
+        instance="dev-kinds",
+        config={
+            "devices": [{"serial": "D1", "state": "free", "baseline_packages": []}],
+            "hdc_path": str(fake_hdc_dir / "hdc"),
+        },
+        secrets=DummySecrets(),
+    )
+    spec = _make_spec()
+    assert spec.template.kind in provider.capabilities().template_kinds
+    for kind in sorted(set(get_args(TemplateKind)) - provider.capabilities().template_kinds):
+        with pytest.raises(CapabilityNotSupported, match="templates, got"):
+            await provider.create(replace(spec, template=replace(spec.template, kind=kind)))
 
 
 @pytest.mark.asyncio

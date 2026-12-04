@@ -52,6 +52,7 @@ from evalspleef.spi.secrets import SecretResolver
 
 from ._exec import run_process
 from .isolation import perf_host_isolation_profile
+from .provider import DEVICE_TEMPLATE_KINDS
 
 _DENIED_ENV_PATTERN = re.compile(
     r"^(task|batch|model|trial|eval|pi_|spleef|harbor|e2b|novita)", re.IGNORECASE
@@ -400,6 +401,7 @@ class PerfHostProvider(SandboxProvider):
             max_resources=Resources(cpus=12.0, memory_mb=32768, disk_mb=131072, gpus=1),
             typical_start_s=2.0,
             reset_cost_s=5.0,
+            template_kinds=DEVICE_TEMPLATE_KINDS,
         )
 
     def isolation_profile(self) -> IsolationProfile:
@@ -431,6 +433,11 @@ class PerfHostProvider(SandboxProvider):
             raise CapabilityNotSupported(f"os {spec.os} not supported by perf-host")
         if spec.arch not in caps.arches:
             raise CapabilityNotSupported(f"arch {spec.arch} not supported by perf-host")
+        if spec.template.kind not in caps.template_kinds:
+            raise CapabilityNotSupported(
+                f"perf-host boots {sorted(caps.template_kinds)} templates, "
+                f"got {spec.template.kind!r}"
+            )
         if spec.network.mode not in caps.net_modes:
             raise PolicyNotEnforceable(f"network mode {spec.network.mode} not supported")
         if spec.network.allow_hosts or spec.network.allow_cidrs:

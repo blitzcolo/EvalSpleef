@@ -51,12 +51,16 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    TemplateKind,
     unenforceable_paths,
 )
 from evalspleef.spi.secrets import SecretResolver
 
 from ._exec import run_process
 from .isolation import device_pool_isolation_profile
+
+#: Device-pool and perf-host sandboxes boot a device profile, never an image.
+DEVICE_TEMPLATE_KINDS: frozenset[TemplateKind] = frozenset({"device_profile"})
 
 _WHITELISTED_HDC_COMMANDS = (
     "install",
@@ -564,6 +568,7 @@ class DevicePoolProvider(SandboxProvider):
             max_resources=Resources(cpus=8.0, memory_mb=16384, disk_mb=65536),
             typical_start_s=5.0,
             reset_cost_s=20.0,
+            template_kinds=DEVICE_TEMPLATE_KINDS,
         )
 
     def isolation_profile(self) -> IsolationProfile:
@@ -594,6 +599,11 @@ class DevicePoolProvider(SandboxProvider):
             raise CapabilityNotSupported(f"os {spec.os} not supported by device-pool")
         if spec.arch not in caps.arches:
             raise CapabilityNotSupported(f"arch {spec.arch} not supported by device-pool")
+        if spec.template.kind not in caps.template_kinds:
+            raise CapabilityNotSupported(
+                f"device-pool boots {sorted(caps.template_kinds)} templates, "
+                f"got {spec.template.kind!r}"
+            )
         if spec.network.mode not in caps.net_modes:
             raise PolicyNotEnforceable(
                 f"network mode {spec.network.mode} not enforceable without proxy"
