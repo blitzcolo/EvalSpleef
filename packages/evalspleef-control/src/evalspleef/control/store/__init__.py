@@ -10,6 +10,7 @@ Events stay authoritative: every state change is written to the event store
 first, and these tables are projections (see :mod:`evalspleef.control.events`).
 """
 
+from .batches import BatchStateRepository, BatchStateRow
 from .db import Database, PostgresDatabase, SqliteDatabase, connect
 from .migrations import migrate
 from .repos import (
@@ -55,6 +56,8 @@ from .rows import (
 __all__ = [
     "ArtifactRepository",
     "ArtifactRow",
+    "BatchStateRepository",
+    "BatchStateRow",
     "BenchmarkRepository",
     "BenchmarkRow",
     "CanaryRepository",

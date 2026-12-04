@@ -19,6 +19,7 @@ import psycopg
 import pytest
 import pytest_asyncio
 
+from evalspleef.control.service import LeaderLease
 from evalspleef.control.store import (
     GradeRepository,
     GradeRow,
@@ -30,7 +31,9 @@ from evalspleef.control.store import (
     connect,
     migrate,
 )
+from evalspleef.control.store.batches import BatchStateRepository, BatchStateRow
 from evalspleef.control.store.db import PostgresDatabase
+from evalspleef.testing.clock import FakeClock
 
 POSTGRES_IMAGE = "postgres:16"
 PULL_TIMEOUT_S = 600
@@ -260,3 +263,30 @@ async def test_two_batches_with_the_same_config_coexist(db: PostgresDatabase) ->
     for batch in ("2026-11-b1", "2026-11-b2"):
         versions = await grades.list_by_trial(batch, "web-001.m.s.e1.t01")
         assert [(g.version, g.tier) for g in versions] == [(1, "A")]
+
+
+async def test_the_control_lease_admits_one_holder_on_postgres(
+    postgres_url: str, db: PostgresDatabase
+) -> None:
+    other = await connect(postgres_url)
+    try:
+        clock = FakeClock(1_800_000_000.0)
+        first = LeaderLease(db, holder="a", clock=clock, ttl_s=30.0)
+        second = LeaderLease(other, holder="b", clock=clock, ttl_s=30.0)
+        assert await first.claim()
+        assert not await second.claim()
+        clock.advance(31)
+        assert await second.claim()
+        assert not await first.claim()
+    finally:
+        await other.close()
+
+
+async def test_batch_state_upsert_on_postgres(db: PostgresDatabase) -> None:
+    batches = BatchStateRepository(db)
+    row = BatchStateRow("2026-11-pg", "running", ("ep_a",), 2, NOW)
+    await batches.upsert(row)
+    await batches.upsert(BatchStateRow("2026-11-pg", "graded", ("ep_a",), 3, NOW))
+    assert await batches.get("2026-11-pg") == BatchStateRow(
+        "2026-11-pg", "graded", ("ep_a",), 3, NOW
+    )

@@ -104,6 +104,12 @@ class SqlEventStore(EventStore):
         rows = await self._db.fetch(sql, params)
         return [EventEnvelope.from_json_line(str(row["envelope"])) for row in rows]
 
+    async def batch_ids(self) -> list[str]:
+        if not self._ensured:
+            await self.ensure_schema()
+        rows = await self._db.fetch("SELECT DISTINCT batch_id FROM event_log ORDER BY batch_id")
+        return [str(row["batch_id"]) for row in rows]
+
     def subscribe(
         self,
         batch_id: str,

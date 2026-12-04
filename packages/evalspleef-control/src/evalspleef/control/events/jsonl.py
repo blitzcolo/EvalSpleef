@@ -108,6 +108,10 @@ class JsonlEventStore(EventStore):
             events.append(event)
         return events
 
+    async def batch_ids(self) -> list[str]:
+        paths = await asyncio.to_thread(lambda: sorted(self._directory.glob("*.jsonl")))
+        return [path.stem for path in paths if path.stat().st_size > 0]
+
     def subscribe(
         self,
         batch_id: str,

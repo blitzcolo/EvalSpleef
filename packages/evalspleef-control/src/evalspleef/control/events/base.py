@@ -60,6 +60,10 @@ class EventStore(ABC):
         """
 
     @abstractmethod
+    async def batch_ids(self) -> list[str]:
+        """Every stream id that holds at least one event, sorted."""
+
+    @abstractmethod
     def subscribe(
         self,
         batch_id: str,

@@ -28,6 +28,7 @@ from evalspleef.core.report import BatchReport, TrialResult
 from evalspleef.core.state import IllegalTransition, evaluate_terminal, event_path_for_terminal
 from evalspleef.spi.errors import SpleefError
 from evalspleef.spi.isolation import IsolationProfile
+from evalspleef.spi.model import EndpointState
 
 from ..environment import sandbox_record, with_sandbox
 from ..events import EventStore, replay_trial_machine
@@ -53,11 +54,17 @@ from .executor import LeaseHandle, PlannedTrial, TrialExecutor, TrialLeases, Tri
 from .freeze import FreezeRecord
 from .guards import EndpointStates, freeze_guards, run_guards
 from .judge_panel import JudgeGuardFacts
+from .lifecycle import batch_transition_event
 from .plan import BatchPlan, PlannedCell
 
 __all__ = ["BatchDriver", "BatchRunResult"]
 
 _ACTOR = "batch-driver"
+
+#: Endpoint states that hold dispatch: asleep or unreachable (PRD FR-MOD-06.2).
+_PAUSING_STATES = frozenset({EndpointState.SLEEPING, EndpointState.DEGRADED})
+#: Share of the batch cap at which committed spend raises the quota-near notice.
+NEAR_CAP_RATIO = 0.8
 
 
 def _utcnow() -> datetime:
@@ -117,7 +124,15 @@ class BatchDriver:
         today: date | None = None,
         ledger: CostLedger | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        dispatch_poll_s: float = 30.0,
+        dispatch_pause_budget_s: float = 1800.0,
     ) -> None:
+        self._dispatch_poll_s = dispatch_poll_s
+        self._dispatch_pause_budget_s = dispatch_pause_budget_s
+        self._paused_endpoints: set[str] = set()
+        self._self_deployed = {c.model.endpoint_id for c in plan.cells if c.model.self_deployed}
+        self._unrecorded_moves: list[dict[str, Any]] = []
+        self._near_cap_noticed = False
         self._ledger = ledger
         self._sleep = sleep
         self._plan = plan
@@ -168,10 +183,16 @@ class BatchDriver:
             budget_approved=budget_approved,
             judge_facts=judge_facts,
         )
-        return self._machine.move(BatchState.FROZEN, freeze_guards=guards)
+        move = self._machine.move(BatchState.FROZEN, freeze_guards=guards)
+        # freeze() is synchronous; start() records the move before it checks the run guards.
+        self._unrecorded_moves.append(move)
+        return move
 
     async def start(self) -> dict[str, Any]:
         """Frozen -> Running; raises ``BatchGuardFailed`` unless the FR-FLOW-02 guards hold."""
+        for move in self._unrecorded_moves:
+            await self._record_move(move)
+        self._unrecorded_moves.clear()
         guards = await run_guards(
             self._plan,
             endpoint_states=self._endpoint_states,
@@ -180,14 +201,17 @@ class BatchDriver:
             deadline_s=self._deadline_s,
             today=self._today,
         )
-        return self._machine.move(BatchState.RUNNING, run_guards=guards)
+        move = self._machine.move(BatchState.RUNNING, run_guards=guards)
+        endpoints = {cell.model.endpoint_id for cell in self._plan.runnable_cells}
+        await self._record_move(move, endpoint_ids=sorted(endpoints))
+        return move
 
     async def run(self) -> BatchRunResult:
         """Run every trial, move to Graded and aggregate the report."""
         if self._machine.state != BatchState.RUNNING:
             await self.start()
         results = await self._run_trials()
-        self._machine.move(BatchState.GRADED)
+        await self._record_move(self._machine.move(BatchState.GRADED))
         report = BatchReport(
             batch_id=self._plan.batch_id,
             trials=tuple(results),
@@ -321,6 +345,7 @@ class BatchDriver:
             self._scheduler.cancel(ticket)
             raise
         try:
+            await self._await_endpoint(trial)
             refusal = await self._admit(trial)
             if refusal is not None:
                 return refusal
@@ -348,9 +373,25 @@ class BatchDriver:
         async with self._admission:
             spent = 0.0 if self._ledger is None else await self._ledger.total_usd(trial.batch_id)
             committed = spent + sum(self._in_flight_usd.values())
-            if committed + trial_cap <= cap:
+            fits = committed + trial_cap <= cap
+            if fits:
                 self._in_flight_usd[trial.trial_id] = trial_cap
-                return None
+                near = committed + trial_cap >= NEAR_CAP_RATIO * cap and not self._near_cap_noticed
+                self._near_cap_noticed = self._near_cap_noticed or near
+        if fits:
+            if near:
+                await self._emit(
+                    EventType.BUDGET_THRESHOLD,
+                    trial.trial_id,
+                    {
+                        "dimension": "batch_usd",
+                        "threshold": NEAR_CAP_RATIO,
+                        "used": committed + trial_cap,
+                        "limit": cap,
+                        "action": "notify",
+                    },
+                )
+            return None
         await self._emit(
             EventType.BUDGET_THRESHOLD,
             trial.trial_id,
@@ -370,6 +411,41 @@ class BatchDriver:
                 f"{trial_cap:.2f} USD cap exceeds the batch cap {cap:.2f} USD"
             ),
         )
+
+    async def _await_endpoint(self, trial: PlannedTrial) -> None:
+        """Hold dispatch while the trial's endpoint sleeps or is unreachable (PRD FR-MOD-06.2).
+
+        The endpoint row is refreshed by the resident service's health loop. Past
+        ``dispatch_pause_budget_s`` the trial is dispatched anyway, so an endpoint that
+        never comes back fails it as a provider error (appendix B.6) instead of hanging.
+        """
+        endpoint_id = trial.endpoint_id
+        if endpoint_id not in self._self_deployed:
+            return
+        waited_s = 0.0
+        while (state := await self._endpoint_states.state(endpoint_id)) in _PAUSING_STATES:
+            notice = {"endpoint_id": endpoint_id, "state": state.value}
+            if waited_s >= self._dispatch_pause_budget_s:
+                await self._emit(
+                    EventType.INCIDENT_OPENED,
+                    None,
+                    {"kind": "dispatch_pause_expired", "waited_s": waited_s, **notice},
+                )
+                return
+            if endpoint_id not in self._paused_endpoints:
+                self._paused_endpoints.add(endpoint_id)
+                await self._emit(
+                    EventType.INCIDENT_OPENED, None, {"kind": "dispatch_paused", **notice}
+                )
+            await self._sleep(self._dispatch_poll_s)
+            waited_s += self._dispatch_poll_s
+        if endpoint_id in self._paused_endpoints:
+            self._paused_endpoints.discard(endpoint_id)
+            await self._emit(
+                EventType.INCIDENT_OPENED,
+                None,
+                {"kind": "dispatch_resumed", "endpoint_id": endpoint_id, "state": state.value},
+            )
 
     async def _run_leased(self, trial: PlannedTrial, grant: TrialGrant) -> TrialOutcome:
         async with AsyncExitStack() as stack:
@@ -662,6 +738,19 @@ class BatchDriver:
                 "validity": str(Validity.PENDING),
                 "grades": [],
             }
+        )
+
+    async def _record_move(
+        self, move: Mapping[str, Any], *, endpoint_ids: list[str] | None = None
+    ) -> None:
+        await self._events.append(
+            batch_transition_event(
+                self._plan.batch_id,
+                move,
+                ts=self._ts(),
+                actor=_ACTOR,
+                endpoint_ids=endpoint_ids or (),
+            )
         )
 
     async def _emit(

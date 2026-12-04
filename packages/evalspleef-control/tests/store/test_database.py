@@ -148,7 +148,7 @@ async def test_batch_scoped_keys_migration_keeps_existing_rows_readable(
 
     applied = await migrate(old_store)
 
-    assert applied == ["0003_batch_scoped_trial_keys.sql"]
+    assert applied[0] == "0003_batch_scoped_trial_keys.sql"
     row = await TrialRepository(old_store).get("2026-11-b1", TRIAL)
     assert row is not None and (row.state, row.validity) == ("scored", "valid")
     (grade,) = await GradeRepository(old_store).list_by_trial("2026-11-b1", TRIAL)

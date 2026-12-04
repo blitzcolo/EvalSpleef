@@ -118,10 +118,12 @@ app.add_typer(presets_app, name="presets")
 # their own modules; they never import this one (shared plumbing is in ._shared).
 from .batch_checks import register_batch_checks  # noqa: E402
 from .judges import judges_app  # noqa: E402
+from .service import service_app  # noqa: E402
 from .templates import templates_app  # noqa: E402
 
 app.add_typer(judges_app, name="judges")
 app.add_typer(templates_app, name="templates")
+app.add_typer(service_app, name="service")
 register_batch_checks(batch_app)
 
 
@@ -1500,6 +1502,16 @@ async def _batch_freeze(
             for problem in problems:
                 typer.secho(f"freeze guard failed: {problem}", fg=typer.colors.RED, err=True)
             raise DomainError("batch freeze guards are not satisfied")
+        from datetime import UTC, datetime
+
+        from evalspleef.control.batch.lifecycle import batch_transition_event
+        from evalspleef.core.batch import BatchMachine, BatchState
+
+        move = BatchMachine().move(BatchState.FROZEN, freeze_guards=guards)
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        await ctx.events.append(
+            batch_transition_event(plan.batch_id, move, ts=ts, actor="spleef-cli")
+        )
         path = ctx.store_freeze(freeze.to_dict())
         typer.echo(f"batch {plan.batch_id} frozen")
         typer.echo(f"version matrix hash: {freeze.version_matrix_hash}")

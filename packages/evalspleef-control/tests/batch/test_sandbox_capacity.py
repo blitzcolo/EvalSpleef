@@ -48,7 +48,8 @@ async def test_a_capped_carrier_runs_every_trial_without_quota_incidents(build) 
     assert {row.state for row in rows} == {"scored"}
     # No invalidations and no incidents at all: no trial hit QuotaExceeded.
     assert await h.events_of(EventType.TRIAL_INVALIDATED) == []
-    assert await h.events_of(EventType.INCIDENT_OPENED) == []
+    incidents = await h.events_of(EventType.INCIDENT_OPENED)
+    assert [e for e in incidents if e.payload.get("kind") != "batch_transition"] == []
     # The trial admits itself two slots (agent + verifier), one trial at a time.
     assert h.executor.peak == 1
     assert [len(await h.lease_rows.list_by_trial(row.trial_id)) for row in rows] == [2] * 4

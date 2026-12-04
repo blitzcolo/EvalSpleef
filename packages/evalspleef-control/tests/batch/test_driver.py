@@ -19,6 +19,7 @@ from evalspleef.spi.errors import (
     SandboxCreateError,
     SandboxLost,
 )
+from evalspleef.spi.model import EndpointState
 
 BATCH = "2026-11-b1"
 TRIAL = "web-001.alpha.terminus.e1.t01"
@@ -409,8 +410,45 @@ async def test_trials_in_flight_count_against_the_batch_budget_at_dispatch(build
     assert len(h.executor.calls) == 1
     states = sorted(row.state for row in await h.trials.list_by_batch(BATCH))
     assert states == ["invalid", "scored"]
-    [stop] = await h.events_of(EventType.BUDGET_THRESHOLD)
-    assert stop.payload["used"] == 25.0
+    # The admitted trial commits 25 of 30 USD, past the 80 % quota-near notice.
+    [near, stop] = await h.events_of(EventType.BUDGET_THRESHOLD)
+    assert (near.payload["threshold"], near.payload["used"]) == (0.8, 25.0)
+    assert (stop.payload["action"], stop.payload["used"]) == ("stop_dispatch", 25.0)
+
+
+class ScriptedStates:
+    """Endpoint states in call order; the last one repeats."""
+
+    def __init__(self, *states: EndpointState) -> None:
+        self._states = list(states)
+
+    async def state(self, endpoint_id: str) -> EndpointState:
+        return self._states.pop(0) if len(self._states) > 1 else self._states[0]
+
+
+async def test_dispatch_waits_while_a_self_deployed_endpoint_sleeps(build, model_factory) -> None:
+    states = ScriptedStates(
+        EndpointState.WARM,  # the Running guard
+        EndpointState.SLEEPING,
+        EndpointState.SLEEPING,
+        EndpointState.WARM,
+    )
+    model = model_factory("alpha", self_deployed=True, revision="a" * 40)
+    h = await build(models=[model], endpoint_states=states)
+
+    await h.freeze_and_run()
+
+    assert h.sleeps == [30.0, 30.0]
+    assert len(h.executor.calls) == 1
+    notices = [
+        e.payload
+        for e in await h.events_of(EventType.INCIDENT_OPENED)
+        if str(e.payload.get("kind", "")).startswith("dispatch_")
+    ]
+    assert [(n["kind"], n["state"]) for n in notices] == [
+        ("dispatch_paused", "sleeping"),
+        ("dispatch_resumed", "warm"),
+    ]
 
 
 async def test_provider_failures_back_off_exponentially_up_to_five_retries(build) -> None:

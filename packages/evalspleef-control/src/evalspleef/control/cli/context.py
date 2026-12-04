@@ -63,6 +63,7 @@ from evalspleef.control.endpoints import (
     probe_failures,
     public_name,
 )
+from evalspleef.control.endpoints.manager import IdleAlertHook
 from evalspleef.control.environment import ProviderEnvironments
 from evalspleef.control.events import EventStore, open_event_store
 from evalspleef.control.hf import HuggingFaceChecker
@@ -79,7 +80,7 @@ from evalspleef.control.observe.judging import (
     GatewayJudgeClient,
 )
 from evalspleef.control.probes import ProbeRunner, ProbeTarget, report_from_row
-from evalspleef.control.probes.clock import SystemClock
+from evalspleef.control.probes.clock import Clock, SystemClock
 from evalspleef.control.providers import ProviderRegistry
 from evalspleef.control.registry import ModelRegistry
 from evalspleef.control.scheduling import CapacitySpec, Scheduler, StaticMatcher, capacity_spec
@@ -686,7 +687,10 @@ class AppContext:
 
     # -- managers ----------------------------------------------------------------
 
-    def endpoint_manager(self) -> EndpointManager:
+    def endpoint_manager(
+        self, *, clock: Clock | None = None, idle_alert: IdleAlertHook | None = None
+    ) -> EndpointManager:
+        """``clock`` and ``idle_alert`` come from the resident service; commands use defaults."""
         from typing import cast
 
         return EndpointManager(
@@ -701,6 +705,8 @@ class AppContext:
             price_for=price_for_spec,
             hf=self.hf,
             hf_token_expiry=self.hf_token_expiry(),
+            clock=clock,
+            idle_alert=idle_alert,
         )
 
     def hf_token_expiry(self) -> dict[str, date]:
