@@ -1,0 +1,7 @@
+# rust-001 black-box fixture: run with -j 2 --timeout-ms 1500 --log-dir logs
+greet: sh greet.sh
+fails: sh exit5.sh
+nap: sleep 0.2
+hang: sleep 30
+gone: jobrun-e2e-no-such-command
+last: true

@@ -1,0 +1,7 @@
+greet OK
+fails FAILED exit=5
+nap OK
+hang TIMEOUT after=1500ms
+gone ERROR ?*
+last OK
+summary total=6 ok=3 failed=1 timeout=1 error=1 cancelled=0 skipped=0

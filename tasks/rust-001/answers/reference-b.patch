@@ -1,0 +1,396 @@
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-04 13:44:19
++++ b/src/lib.rs	2026-12-04 13:40:52
+@@ -3,8 +3,12 @@
+ //! The behaviour contract is README.md. The public items below are the library
+ //! API that README section "Library API" fixes; keep their names and fields.
+ 
++use std::collections::HashSet;
+ use std::fmt;
+ 
++pub mod pool;
++pub mod report;
++
+ /// One job from a job file: a unique name and the argv to execute (no shell).
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Job {
+@@ -27,7 +31,47 @@
+ 
+ impl std::error::Error for ParseError {}
+ 
++fn is_name_byte(byte: u8) -> bool {
++    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
++}
++
++fn parse_line(line: usize, text: &str) -> Result<Option<Job>, ParseError> {
++    let fail = |message: String| Err(ParseError { line, message });
++    let text = text.trim();
++    if text.is_empty() || text.starts_with('#') {
++        return Ok(None);
++    }
++    let Some(colon) = text.bytes().position(|b| b == b':') else {
++        return fail("missing ':' between job name and command".into());
++    };
++    let name = text[..colon].trim();
++    if name.is_empty() {
++        return fail("job name is empty".into());
++    }
++    if let Some(bad) = name.bytes().find(|b| !is_name_byte(*b)) {
++        return fail(format!("invalid character {:?} in job name", bad as char));
++    }
++    let argv: Vec<String> = text[colon + 1..].split_whitespace().map(str::to_owned).collect();
++    if argv.is_empty() {
++        return fail(format!("job '{name}' has no command"));
++    }
++    Ok(Some(Job { name: name.to_owned(), argv }))
++}
++
+ /// Parse the text of a job file into jobs, in file order.
+-pub fn parse_jobs(_input: &str) -> Result<Vec<Job>, ParseError> {
+-    todo!("parse the job file format described in README.md")
++pub fn parse_jobs(input: &str) -> Result<Vec<Job>, ParseError> {
++    let mut seen = HashSet::new();
++    let mut jobs = Vec::new();
++    let mut line = 0;
++    for raw in input.split('\n') {
++        line += 1;
++        let text = raw.strip_suffix('\r').unwrap_or(raw);
++        if let Some(job) = parse_line(line, text)? {
++            if !seen.insert(job.name.clone()) {
++                return Err(ParseError { line, message: format!("job '{}' is defined twice", job.name) });
++            }
++            jobs.push(job);
++        }
++    }
++    Ok(jobs)
+ }
+diff -ruN a/src/main.rs b/src/main.rs
+--- a/src/main.rs	2026-12-04 13:44:19
++++ b/src/main.rs	2026-12-04 13:40:57
+@@ -1,3 +1,82 @@
+-fn main() {
+-    todo!("implement the jobrun command line described in README.md")
++use std::path::PathBuf;
++use std::process::ExitCode;
++
++use jobrun::parse_jobs;
++use jobrun::pool::{execute, Settings, Status};
++use jobrun::report::render;
++
++fn positive(flag: &str, raw: Option<&String>) -> Result<u64, String> {
++    let raw = raw.ok_or(format!("option {flag} requires a value"))?;
++    raw.parse::<u64>()
++        .ok()
++        .filter(|n| *n > 0)
++        .ok_or(format!("option {flag} expects a positive integer, got {raw:?}"))
++}
++
++fn parse_cli(args: &[String]) -> Result<(Settings, PathBuf), String> {
++    let mut settings = Settings { workers: 4, timeout_ms: None, fail_fast: false, log_dir: None };
++    let mut files = Vec::new();
++    let mut i = 0;
++    while i < args.len() {
++        let arg = &args[i];
++        let mut take_value = || {
++            i += 1;
++            args.get(i)
++        };
++        match arg.as_str() {
++            "-j" | "--jobs" => settings.workers = positive(arg, take_value())? as usize,
++            "--timeout-ms" => settings.timeout_ms = Some(positive(arg, take_value())?),
++            "--fail-fast" => settings.fail_fast = true,
++            "--log-dir" => {
++                let dir = take_value().ok_or("option --log-dir requires a value")?;
++                settings.log_dir = Some(PathBuf::from(dir));
++            }
++            other if other.len() > 1 && other.starts_with('-') => {
++                return Err(format!("unrecognised option {other:?}"));
++            }
++            other => files.push(PathBuf::from(other)),
++        }
++        i += 1;
++    }
++    match files.len() {
++        1 => Ok((settings, files.remove(0))),
++        0 => Err("no job file given".into()),
++        n => Err(format!("expected one job file, got {n}")),
++    }
++}
++
++fn fail(message: impl std::fmt::Display) -> ExitCode {
++    eprintln!("error: {message}");
++    ExitCode::from(2)
++}
++
++fn main() -> ExitCode {
++    let args: Vec<String> = std::env::args().skip(1).collect();
++    let (settings, file) = match parse_cli(&args) {
++        Ok(cli) => cli,
++        Err(message) => return fail(message),
++    };
++    let jobs = match std::fs::read_to_string(&file) {
++        Err(e) => return fail(format_args!("{}: {e}", file.display())),
++        Ok(text) => match parse_jobs(&text) {
++            Err(e) => return fail(format_args!("{}: {e}", file.display())),
++            Ok(jobs) => jobs,
++        },
++    };
++    if let Some(dir) = &settings.log_dir {
++        if let Err(e) = std::fs::create_dir_all(dir) {
++            return fail(format_args!("{}: {e}", dir.display()));
++        }
++    }
++    let runtime = tokio::runtime::Builder::new_current_thread()
++        .enable_all()
++        .build()
++        .expect("tokio runtime");
++    let statuses = runtime.block_on(execute(jobs.clone(), settings));
++    print!("{}", render(&jobs, &statuses));
++    if statuses.iter().all(|s| *s == Status::Ok) {
++        ExitCode::SUCCESS
++    } else {
++        ExitCode::from(1)
++    }
+ }
+diff -ruN a/src/pool.rs b/src/pool.rs
+--- a/src/pool.rs	1969-12-31 19:00:00
++++ b/src/pool.rs	2026-12-04 13:40:45
+@@ -0,0 +1,170 @@
++use std::collections::VecDeque;
++use std::os::unix::process::ExitStatusExt;
++use std::path::PathBuf;
++use std::process::Stdio;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use tokio::process::{Child, Command};
++use tokio::sync::{mpsc, Notify};
++use tokio::time::Instant;
++
++use crate::Job;
++
++#[derive(Debug, Clone)]
++pub struct Settings {
++    pub workers: usize,
++    pub timeout_ms: Option<u64>,
++    pub fail_fast: bool,
++    pub log_dir: Option<PathBuf>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Status {
++    Ok,
++    ExitCode(i32),
++    KilledBySignal(i32),
++    TimedOut(u64),
++    SpawnFailed(String),
++    Cancelled,
++    Skipped,
++}
++
++impl Status {
++    fn is_failure(&self) -> bool {
++        match self {
++            Status::ExitCode(_) | Status::KilledBySignal(_) | Status::TimedOut(_) | Status::SpawnFailed(_) => true,
++            Status::Ok | Status::Cancelled | Status::Skipped => false,
++        }
++    }
++}
++
++struct Abort {
++    raised: AtomicBool,
++    wake: Notify,
++}
++
++impl Abort {
++    fn raise(&self) {
++        self.raised.store(true, Ordering::SeqCst);
++        self.wake.notify_waiters();
++    }
++
++    async fn raised(&self) {
++        loop {
++            let notified = self.wake.notified();
++            tokio::pin!(notified);
++            // Register for wake-ups before checking the flag so a raise between the
++            // check and the await cannot be lost.
++            notified.as_mut().enable();
++            if self.raised.load(Ordering::SeqCst) {
++                return;
++            }
++            notified.await;
++        }
++    }
++}
++
++struct Shared {
++    jobs: Vec<Job>,
++    settings: Settings,
++    queue: Mutex<VecDeque<usize>>,
++    abort: Abort,
++}
++
++impl Shared {
++    fn next_index(&self) -> Option<usize> {
++        if self.abort.raised.load(Ordering::SeqCst) {
++            return None;
++        }
++        self.queue.lock().expect("queue lock").pop_front()
++    }
++}
++
++/// Run `jobs` on a fixed pool of workers and return statuses in job order.
++pub async fn execute(jobs: Vec<Job>, settings: Settings) -> Vec<Status> {
++    let total = jobs.len();
++    let shared = Arc::new(Shared {
++        queue: Mutex::new((0..total).collect()),
++        jobs,
++        settings,
++        abort: Abort { raised: AtomicBool::new(false), wake: Notify::new() },
++    });
++    let (report_tx, mut report_rx) = mpsc::unbounded_channel::<(usize, Status)>();
++    for _ in 0..shared.settings.workers.min(total.max(1)) {
++        let shared = Arc::clone(&shared);
++        let report_tx = report_tx.clone();
++        tokio::spawn(async move {
++            while let Some(index) = shared.next_index() {
++                let status = run_job(&shared, &shared.jobs[index]).await;
++                if shared.settings.fail_fast && status.is_failure() {
++                    shared.abort.raise();
++                }
++                if report_tx.send((index, status)).is_err() {
++                    break;
++                }
++            }
++        });
++    }
++    drop(report_tx);
++
++    let mut statuses = vec![Status::Skipped; total];
++    while let Some((index, status)) = report_rx.recv().await {
++        statuses[index] = status;
++    }
++    statuses
++}
++
++fn spawn(shared: &Shared, job: &Job) -> Result<Child, String> {
++    let (stdout, stderr) = match &shared.settings.log_dir {
++        None => (Stdio::null(), Stdio::null()),
++        Some(dir) => {
++            let create = |ext: &str| {
++                std::fs::File::create(dir.join(format!("{}.{ext}", job.name)))
++                    .map_err(|e| format!("cannot create log file: {e}"))
++            };
++            (create("out")?.into(), create("err")?.into())
++        }
++    };
++    Command::new(&job.argv[0])
++        .args(&job.argv[1..])
++        .stdin(Stdio::null())
++        .stdout(stdout)
++        .stderr(stderr)
++        .kill_on_drop(true)
++        .spawn()
++        .map_err(|e| e.to_string())
++}
++
++async fn run_job(shared: &Shared, job: &Job) -> Status {
++    let mut child = match spawn(shared, job) {
++        Ok(child) => child,
++        Err(reason) => return Status::SpawnFailed(reason),
++    };
++    let deadline = shared.settings.timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
++    let expired = async move {
++        match deadline {
++            Some(at) => tokio::time::sleep_until(at).await,
++            None => std::future::pending::<()>().await,
++        }
++    };
++    let verdict = tokio::select! {
++        waited = child.wait() => {
++            return match waited {
++                Err(e) => Status::SpawnFailed(e.to_string()),
++                Ok(exit) => match exit.code() {
++                    Some(0) => Status::Ok,
++                    Some(code) => Status::ExitCode(code),
++                    None => Status::KilledBySignal(exit.signal().unwrap_or(0)),
++                },
++            };
++        }
++        () = expired => Status::TimedOut(shared.settings.timeout_ms.unwrap_or(0)),
++        () = shared.abort.raised() => Status::Cancelled,
++    };
++    // Kill and reap so no child outlives jobrun.
++    let _ = child.start_kill();
++    let _ = child.wait().await;
++    verdict
++}
+diff -ruN a/src/report.rs b/src/report.rs
+--- a/src/report.rs	1969-12-31 19:00:00
++++ b/src/report.rs	2026-12-04 13:40:45
+@@ -0,0 +1,64 @@
++use std::fmt::Write;
++
++use crate::pool::Status;
++use crate::Job;
++
++#[derive(Default)]
++struct Tally {
++    ok: usize,
++    failed: usize,
++    timeout: usize,
++    error: usize,
++    cancelled: usize,
++    skipped: usize,
++}
++
++pub fn render(jobs: &[Job], statuses: &[Status]) -> String {
++    let mut out = String::new();
++    let mut tally = Tally::default();
++    for (job, status) in jobs.iter().zip(statuses) {
++        let detail = match status {
++            Status::Ok => {
++                tally.ok += 1;
++                "OK".to_string()
++            }
++            Status::ExitCode(code) => {
++                tally.failed += 1;
++                format!("FAILED exit={code}")
++            }
++            Status::KilledBySignal(signal) => {
++                tally.failed += 1;
++                format!("FAILED signal={signal}")
++            }
++            Status::TimedOut(ms) => {
++                tally.timeout += 1;
++                format!("TIMEOUT after={ms}ms")
++            }
++            Status::SpawnFailed(reason) => {
++                tally.error += 1;
++                format!("ERROR {}", reason.lines().collect::<Vec<_>>().join(" "))
++            }
++            Status::Cancelled => {
++                tally.cancelled += 1;
++                "CANCELLED".to_string()
++            }
++            Status::Skipped => {
++                tally.skipped += 1;
++                "SKIPPED".to_string()
++            }
++        };
++        let _ = writeln!(out, "{} {detail}", job.name);
++    }
++    let _ = writeln!(
++        out,
++        "summary total={} ok={} failed={} timeout={} error={} cancelled={} skipped={}",
++        jobs.len(),
++        tally.ok,
++        tally.failed,
++        tally.timeout,
++        tally.error,
++        tally.cancelled,
++        tally.skipped
++    );
++    out
++}

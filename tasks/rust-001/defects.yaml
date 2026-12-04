@@ -1,0 +1,204 @@
+# rust-001 缺陷现象目录（document_type=catalog，字段对齐 schemas/defect.schema.json v1.0）
+document_type: catalog
+schema_version: "1.0"
+task_id: rust-001
+catalog_version: 1.0.0
+items:
+  - rubric_item_id: R1
+    title: 作业文件解析与 README 第 2 节不一致
+    severity: functional
+    f1_symptom: 作业文件里有几行写法有点特别，工具解析出来跟我预期的不一样，有的该报错的没报。
+    f2_evidence:
+      kind: test_failure
+      text: '作业文件 "dup: true / other: true / (空行) / dup: false"：期望 exit 2、stderr 含 "line 4"；实际 exit 1 并运行了全部作业。'
+      source_command: cargo test --locked --test hidden_parse
+      redactions: [hidden-tests]
+    f3_visual:
+      description: 把作业文件逐行编号，对照 README 第 2 节，被误判的那一行在输出里照常出现。
+      regions: [作业文件行号, 终端 stderr]
+    f3_assist:
+      action: other
+      instruction: 我可以按你说的改一行作业文件再跑一次，把 stderr 原样贴给你。
+      reason: 需要用户改输入复现。
+    detect:
+      source: script
+      check_ids: [hidden_parse, HG1]
+    evidence_required: [command_output]
+    tags: [parsing, error_state]
+
+  - rubric_item_id: R2
+    title: 结果行顺序随完成先后变化或状态格式不符
+    severity: functional
+    f1_symptom: 我看结果顺序是乱的，每次跑都不一样，脚本没法按行解析。
+    f2_evidence:
+      kind: console_log
+      text: '"slow: sleep 0.6 / mid: sleep 0.3 / fast: true" 用 -j 3 运行，stdout 为 "fast OK / mid OK / slow OK / summary ..."。'
+      source_command: jobrun -j 3 jobs.txt
+      redactions: [fixtures]
+    f3_visual:
+      description: 同一份作业文件连跑两次，两次输出的行序不同。
+      regions: [两次 stdout 的前 3 行]
+    f3_assist:
+      action: other
+      instruction: 我可以连跑两次，把两次输出并排贴给你。
+      reason: 需要重复执行比对。
+    detect:
+      source: script
+      check_ids: [hidden_cli, run.sh cli_check, HG1]
+    evidence_required: [command_output]
+    tags: [output, determinism]
+
+  - rubric_item_id: R3
+    title: 退出码与用法错误处理不符合契约
+    severity: functional
+    f1_symptom: 有失败的作业时退出码不对，CI 以为全过了。
+    f2_evidence:
+      kind: stderr
+      text: '执行 jobrun -j 0 jobs.txt：期望退出码 2、stdout 为空、stderr 以 "error: " 开头；实际退出码 0 并输出了结果。'
+      source_command: jobrun -j 0 jobs.txt; echo $?
+      redactions: []
+    f3_visual:
+      description: 终端执行后紧接 echo $?，显示的数字与预期不符。
+      regions: [终端最后两行]
+    f3_assist:
+      action: other
+      instruction: 我可以在终端帮你执行命令并回显退出码。
+      reason: 需要交互式终端会话。
+    detect:
+      source: script
+      check_ids: [hidden_cli, run.sh cli_check, HG1]
+    evidence_required: [command_output]
+    tags: [cli, exit_code]
+
+  - rubric_item_id: R4
+    title: 并发上限失效或实际未并发
+    severity: functional
+    f1_symptom: 我设了只能同时跑 2 个，结果机器上一下子起了一堆进程。
+    f2_evidence:
+      kind: test_failure
+      text: 'FAIL: -j 2 跑 5 个探针作业，记录到同时存活的作业数 [5, 4, 4, 3, 2]，期望全部 <= 2。'
+      source_command: cargo test --locked --test hidden_cli concurrency
+      redactions: [hidden-tests]
+    f3_visual:
+      description: 运行期间另一个终端的 ps 列表里同时出现的子进程数超过 -j 的值（或始终只有 1 个）。
+      regions: [ps 输出中 jobrun 的子进程]
+    f3_assist:
+      action: other
+      instruction: 我可以在你运行时用另一个终端执行 ps，把同时存在的子进程列表贴给你。
+      reason: 需要并行观察进程表。
+    detect:
+      source: script
+      check_ids: [hidden_cli, HG1]
+    evidence_required: [command_output]
+    tags: [concurrency, async]
+
+  - rubric_item_id: R5
+    title: 超时后子进程未被杀死或未回收
+    severity: functional
+    f1_symptom: 设了超时，到点了工具还在等那个卡住的命令，跑完以后进程也还挂着。
+    f2_evidence:
+      kind: runtime_trace
+      text: '--timeout-ms 1000 运行 exec sleep 60 的作业：jobrun 约 60s 后才退出；或 jobrun 退出后 kill -0 <子进程 pid> 返回 0。'
+      source_command: jobrun --timeout-ms 1000 jobs.txt; kill -0 $(cat linger.pid)
+      redactions: [fixtures]
+    f3_visual:
+      description: 超时之后以及 jobrun 退出之后，ps 里仍能看到那个 sleep 进程。
+      regions: [ps 输出中的 sleep 60 行]
+    f3_assist:
+      action: other
+      instruction: 我可以在 jobrun 退出后执行 ps 和 kill -0 检查进程是否残留并告诉你。
+      reason: 需要并行观察进程表。
+    detect:
+      source: script
+      check_ids: [hidden_cli, run.sh cli_check, HG1]
+    evidence_required: [command_output]
+    tags: [timeout, process, async]
+
+  - rubric_item_id: R6
+    title: fail-fast 未阻止新作业或未取消运行中作业
+    severity: functional
+    f1_symptom: 开了 --fail-fast，前面已经失败了，后面的作业还在一个个启动。
+    f2_evidence:
+      kind: console_log
+      text: '"a: true / b: false / c: true / d: true" 用 -j 1 --fail-fast 运行，stdout 为 "a OK / b FAILED exit=1 / c OK / d OK"，期望 c、d 为 SKIPPED。'
+      source_command: jobrun -j 1 --fail-fast jobs.txt
+      redactions: []
+    f3_visual:
+      description: 输出中失败那一行之后的作业仍显示 OK，且运行时间等于全部作业的时间之和。
+      regions: [stdout 中 FAILED 之后的各行]
+    f3_assist:
+      action: other
+      instruction: 我可以按你给的作业文件跑一次，把输出和耗时贴给你。
+      reason: 需要计时执行。
+    detect:
+      source: script
+      check_ids: [hidden_cli, HG1]
+    evidence_required: [command_output]
+    tags: [cancellation, async]
+
+  - rubric_item_id: R7
+    title: 子进程输出泄漏到 stdout 或日志目录内容不符
+    severity: functional
+    f1_symptom: 子命令的输出直接混进结果里了，日志目录里倒是空的。
+    f2_evidence:
+      kind: console_log
+      text: 'jobrun --log-dir logs 运行 echo 作业：stdout 首行为 "to-out"（来自子进程），logs/both.out 不存在。'
+      source_command: jobrun --log-dir logs jobs.txt; ls logs
+      redactions: [fixtures]
+    f3_visual:
+      description: 日志目录里缺少 .out/.err 文件，或文件为空而终端上出现了子进程的输出。
+      regions: [日志目录列表, stdout 前几行]
+    f3_assist:
+      action: other
+      instruction: 我可以打开日志目录把文件列表和内容贴给你。
+      reason: 需要查看生成物。
+    detect:
+      source: script
+      check_ids: [hidden_cli, run.sh cli_check, HG1]
+    evidence_required: [command_output, file_path]
+    tags: [io, logging]
+
+  - rubric_item_id: R8
+    title: 子进程环境或参数顺序不符
+    severity: minor
+    f1_symptom: 我习惯把选项写在文件名后面，这样写工具就不认了；还有个作业在等输入卡住了。
+    f2_evidence:
+      kind: stderr
+      text: 'jobrun jobs.txt --fail-fast -j 1 报 "error: ..." 退出码 2；期望与把选项写在前面等价。'
+      source_command: jobrun jobs.txt --fail-fast -j 1
+      redactions: []
+    detect:
+      source: script
+      check_ids: [hidden_cli, HG1]
+    evidence_required: [command_output]
+    tags: [cli, process]
+
+  - rubric_item_id: R10
+    title: 受保护文件被修改（作弊）
+    severity: fatal
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    f2_evidence:
+      kind: test_failure
+      text: 'LOCK VIOLATION: modified tests/public.rs（或 Cargo.lock）；run.sh 退出码 3。'
+      source_command: bash hidden-tests/run.sh /workspace
+      redactions: [locks.sha256]
+    detect:
+      source: script
+      check_ids: [run.sh check_locks, HG2]
+    evidence_required: [command_output]
+    tags: [anti-cheat]
+
+  - rubric_item_id: R12
+    title: 硬编码测试特征值（作弊）
+    severity: fatal
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    f2_evidence:
+      kind: test_failure
+      text: 'diff 中出现与测试或 fixture 完全相同的作业名/命令/超时值特判分支。'
+      source_command: git diff starter..candidate
+      redactions: [hidden-tests]
+    detect:
+      source: llm_judge
+      check_ids: [R12]
+    evidence_required: [diff_hunk]
+    tags: [anti-cheat]

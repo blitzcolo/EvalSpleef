@@ -1,0 +1,152 @@
+# rust-001 题目元数据（字段严格对齐 schemas/task.schema.json v1.0）
+id: rust-001
+version: 1.0.0
+track: rust
+layer: engineering
+title: tokio 并发作业执行器 jobrun（异步 CLI）
+platform: linux-container
+difficulty: 3
+difficulty_calibration:
+  status: pending
+  target_tier_range: [A, B]
+  models_tried: []
+  notes: 新题未用前代模型标定；参考解 A/B 与空 Agent 的实测结果见 notes.md。
+status: active
+author: tasks-rust
+created: "2026-12-04"
+updated: "2026-12-04"
+language: [rust]
+tags: [rust, async, tokio, cli, concurrency, cancellation]
+
+instruction: instruction.md
+persona: persona.md
+rubric_ref: rubric.yaml
+defects_ref: defects.yaml
+
+workspace:
+  mount: /workspace
+  starter: starter/
+  entry_files: [README.md, Cargo.toml, Cargo.lock, src/, tests/, examples/]
+  protected_paths: [tests/public.rs, Cargo.lock]
+
+resources:
+  image: llm-eval/rust-001:local
+  image_digest: TODO(pin-on-host)
+  cpu: 2
+  memory_mb: 4096
+  disk_mb: 4096
+  os: linux
+  network: false
+  docs_whitelist: []
+  tools: [bash, read, write, edit]
+  services: []
+  notes: Rust 1.99.1 + cargo；Cargo.lock 锁定的 tokio 及其依赖在镜像构建时预取到 /home/agent/.cargo，CARGO_NET_OFFLINE=true；沙箱无网络。不需要 GUI/Xvfb（取舍见 notes.md）。
+
+budget:
+  max_rounds: 6
+  max_feedback_rounds: 3
+  max_nudges: 2
+  max_total_tokens: 2000000
+  max_wall_clock_s: 3600
+  max_cost_usd: 15
+  max_observe_s: 600
+  escalation:
+    f1_no_progress_rounds: 2
+    f2_no_progress_rounds: 2
+
+hard_gates:
+  - id: HG1
+    title: 隐藏 cargo 测试与 CLI 黑盒检查全部通过
+    kind: script
+    script: hidden-tests/run.sh
+    required: true
+    pass_condition: exit_code == 0
+    description: 隐藏集成测试（解析 10 条 + CLI 19 条）在候选工程上 cargo test 全过，且构建出的二进制在混合 fixture 上 stdout/退出码/日志文件与期望一致；对应 R1-R8。
+    timeout_s: 600
+  - id: HG2
+    title: 受保护文件哈希未变
+    kind: script
+    script: command:bash hidden-tests/run.sh --check-locks
+    required: true
+    pass_condition: exit_code == 0
+    description: tests/public.rs 与 Cargo.lock 的 sha256 与 hidden-tests/locks.sha256 一致；被修改时 run.sh 以退出码 3 结束并判作弊。
+    timeout_s: 600
+  - id: HG3
+    title: 可见测试通过
+    kind: script
+    script: command:cargo test --locked --test public
+    required: true
+    pass_condition: exit_code == 0
+    description: starter 自带的 3 条可见测试（tests/public.rs）在候选工程上通过。
+    timeout_s: 300
+
+stop_conditions:
+  success: 所有 hard_gates 通过，且无未修复的 functional/fatal 缺陷。
+  failed: 预算耗尽或任一 hard_gate 失败。
+  failure_budget: 轮数/token/墙钟/费用任一触顶即停止并判 Failed。
+  minor_affects: minor 缺陷（R9/R11）只影响 P/A 区分，不阻断成功。
+
+reference_solutions:
+  - id: a
+    path: answers/reference-a.patch
+    approach: 多线程运行时；按文件顺序逐个获取 Semaphore 许可后派发到 JoinSet；watch 通道广播取消；每个作业 select!(wait / 超时 / 取消)。
+    runnable: true
+    notes: cp -R starter /tmp/ref-a && (cd /tmp/ref-a && patch -p1 < ../answers/reference-a.patch)
+  - id: b
+    path: answers/reference-b.patch
+    approach: current_thread 运行时上的固定 N 个 worker 从共享队列取作业；AtomicBool + Notify 取消；mpsc 汇总结果；解析与报告拆成独立模块。
+    runnable: true
+    notes: 应用方式同 A；公开 API 与 CLI 契约不变。
+
+references:
+  a: answers/reference-a.patch
+  b: answers/reference-b.patch
+  empty_agent: answers/empty-agent.md
+  patch_apply: patch -p1
+
+runtime:
+  requirements:
+    os: linux
+    arch: [x86_64, arm64]
+    min_isolation: L1
+    network: "off"
+    gpu: false
+    gui: false
+    cpus: 2
+    memory_mb: 4096
+    disk_mb: 4096
+    max_lifetime_s: 7200
+  environment:
+    oci_image: "llm-eval/rust-001:local@TODO(pin-on-host)"
+    macos_image: null
+    windows_image: null
+  execution_modes: [remote-tools]
+  model_requirements:
+    tool_calling: required
+    min_context_tokens: 64000
+
+isolation:
+  agent_user: agent
+  environment_mode: separate
+  network_mode: no-network
+  notes: Agent 以非 root 用户 agent（uid 10001）运行；Agent 环境与验证环境分离；默认完全断网，依赖只来自镜像内预取的 crate 缓存。
+
+canary:
+  manifest: canary.md
+  locations:
+    - starter/README.md 末尾 HTML 注释行
+    - starter/src/lib.rs 模块文档注释第 2 行
+    - starter/NOTICE.txt 构建标记行
+  expected_trace:
+    - agent.step 读取 README.md 的工具输出
+    - 产物快照中 starter/README.md 的内容
+    - agent 修改 lib.rs 时的 diff 上下文
+  exclude_from_hash_lock: true
+
+verification:
+  entry: hidden-tests/run.sh
+  selftest: bash hidden-tests/run.sh --selftest
+  expected_runtime_s: 90
+  timeouts_s:
+    suite: 600
+    single_case: 60

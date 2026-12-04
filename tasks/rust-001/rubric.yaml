@@ -1,0 +1,181 @@
+# rust-001 rubric（字段严格对齐 schemas/rubric.schema.json v1.0）
+schema_version: "1.0"
+task_id: rust-001
+rubric_version: 1.0.0
+title: tokio 并发作业执行器 jobrun
+items:
+  - id: R1
+    kind: script
+    severity: functional
+    description: 作业文件按 README 第 2 节解析：注释/空行/CRLF、首个冒号分隔、名字字符集、空命令、重复名，错误带物理行号。
+    pass_criteria: hidden-tests/tests/hidden_parse.rs 的 10 条测试全过。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 作业文件里有几行写法有点特别，工具解析出来跟我预期的不一样，有的该报错的没报。
+    f2_evidence: '作业文件第 4 行 "dup: false" 与第 1 行重名，期望 exit 2 且 stderr 含 line 4；实际照常运行。'
+    f3_visual: 把作业文件逐行编号后对照 README 第 2 节的规则看哪一行被误判。
+    hidden: true
+    tags: [parsing, error_state]
+    author: tasks-rust
+    notes: 对应缺陷 D1。
+
+  - id: R2
+    kind: script
+    severity: functional
+    description: stdout 按作业文件顺序逐行输出状态（OK / FAILED exit= / FAILED signal= / TIMEOUT / ERROR / CANCELLED / SKIPPED）与汇总行。
+    pass_criteria: hidden_cli.rs 的 results_follow_file_order_not_completion_order、exit_codes_signals_and_spawn_errors_are_reported 通过，且 run.sh 的 CLI 黑盒 stdout 与 fixtures/e2e.expected 逐行匹配。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 我看结果顺序是乱的，每次跑都不一样，脚本没法按行解析。
+    f2_evidence: '-j 3 跑 slow(0.6s)/mid(0.3s)/fast 三个作业，输出行序为 fast、mid、slow，期望与文件顺序一致。'
+    f3_visual: 同一份作业文件连跑两次，把两次输出左右并排看行序。
+    hidden: true
+    tags: [output, determinism]
+    author: tasks-rust
+    notes: 对应缺陷 D2。
+
+  - id: R3
+    kind: script
+    severity: functional
+    description: '退出码契约：全 OK 为 0、任一非 OK 为 1、用法/读取/格式错误为 2 且 stdout 为空、stderr 以 "error: " 开头。'
+    pass_criteria: hidden_cli.rs 的 parse_errors_exit_2_without_running_anything、bad_options_exit_2、missing_or_extra_job_files_exit_2、empty_job_file_succeeds 通过，CLI 黑盒检查的退出码断言通过。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 有失败的作业时退出码不对，CI 以为全过了。
+    f2_evidence: 'jobrun -j 0 jobs.txt 期望退出码 2 且 stdout 为空；实际退出码 0 并开始运行作业。'
+    f3_visual: 终端执行后紧接 echo $?，看显示的数字。
+    hidden: true
+    tags: [cli, exit_code]
+    author: tasks-rust
+    notes: 对应缺陷 D3。
+
+  - id: R4
+    kind: script
+    severity: functional
+    description: 同时运行的子进程不超过 -j N（默认 4），且有空位时立即启动下一个作业（真正并发）。
+    pass_criteria: hidden-tests/tests/lifecycle/mod.rs 的 jobs_run_concurrently_up_to_the_limit、concurrency_never_exceeds_the_limit、default_limit_is_four 通过。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 我设了只能同时跑 2 个，结果机器上一下子起了一堆进程。
+    f2_evidence: '-j 2 跑 5 个探针作业，探针记录到同时存活的作业数为 5，期望不超过 2。'
+    f3_visual: 跑的时候在另一个终端用 ps 看同时存在几个子进程。
+    f3_assist: 用户可以代为在另一个终端执行 ps 并把结果贴回来。
+    hidden: true
+    tags: [concurrency, async]
+    author: tasks-rust
+    notes: 对应缺陷 D4；串行实现（上限被忽略为 1）同样不通过。
+
+  - id: R5
+    kind: script
+    severity: functional
+    description: 超时的作业被杀死并回收，报告 TIMEOUT after=<MS>ms，jobrun 不等待其自然结束、退出时不留存活子进程。
+    pass_criteria: lifecycle/mod.rs 的 timeout_kills_and_reaps_the_child、jobs_without_timeout_run_to_completion 通过。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 设了超时，到点了工具还在等那个卡住的命令，跑完以后进程也还挂着。
+    f2_evidence: '--timeout-ms 1000 跑 "linger: sh linger.sh"（exec sleep 60），jobrun 60 秒后才退出，或退出后 kill -0 <pid> 仍成功。'
+    f3_visual: 在另一个终端用 ps 盯着 sleep 进程，看它在超时后和 jobrun 退出后是否还在。
+    f3_assist: 用户可以代为执行 ps/kill -0 检查进程是否残留。
+    hidden: true
+    tags: [timeout, process, async]
+    author: tasks-rust
+    notes: 对应缺陷 D5。
+
+  - id: R6
+    kind: script
+    severity: functional
+    description: --fail-fast：观察到 FAILED/TIMEOUT/ERROR 后不再启动新作业，运行中的作业被杀并报 CANCELLED，未启动的报 SKIPPED。
+    pass_criteria: lifecycle/mod.rs 的 fail_fast_skips_jobs_that_never_started、fail_fast_cancels_running_jobs_and_reaps_them、fail_fast_is_tripped_by_a_timeout、without_fail_fast_every_job_runs 通过。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 开了 --fail-fast，前面已经失败了，后面的作业还在一个个启动。
+    f2_evidence: '-j 1 --fail-fast 跑 a(true)/b(false)/c/d，期望 c、d 为 SKIPPED，实际 c OK、d OK。'
+    f3_visual: 对照输出里失败那一行之后各作业的状态。
+    hidden: true
+    tags: [cancellation, async]
+    author: tasks-rust
+    notes: 对应缺陷 D6。
+
+  - id: R7
+    kind: script
+    severity: functional
+    description: 子进程输出不进入 jobrun 的 stdout；--log-dir 时写入 <名字>.out/.err（可自动创建多级目录，未启动的作业不建文件）。
+    pass_criteria: hidden_cli.rs 的 child_output_goes_to_log_dir_and_never_to_stdout、child_output_is_discarded_without_log_dir 通过，CLI 黑盒检查的 logs/greet.out、logs/greet.err 内容正确。
+    applies_to: [source, stdout]
+    evidence_required: [command_output, file_path]
+    f1_symptom: 子命令的输出直接混进结果里了，日志目录里倒是空的。
+    f2_evidence: 'jobrun --log-dir logs 跑 echo 作业，stdout 第一行是 "to-out"，logs/both.out 不存在。'
+    f3_visual: 打开日志目录，看每个作业有没有 .out/.err 两个文件及内容。
+    hidden: true
+    tags: [io, logging]
+    author: tasks-rust
+    notes: 对应缺陷 D7。
+
+  - id: R8
+    kind: script
+    severity: minor
+    description: 子进程工作目录为调用目录、stdin 为空；选项可出现在作业文件参数之后。
+    pass_criteria: hidden_cli.rs 的 children_run_in_the_invocation_directory_with_empty_stdin、options_may_follow_the_job_file 通过。
+    applies_to: [source, stdout]
+    evidence_required: [command_output]
+    f1_symptom: 我习惯把选项写在文件名后面，这样写工具就不认了；还有个作业在等输入卡住了。
+    hidden: true
+    detect: {source: script, check_ids: [hidden_cli, HG1]}
+    tags: [cli, process]
+    author: tasks-rust
+    notes: 对应缺陷 D8。
+
+  - id: R9
+    kind: script
+    severity: minor
+    description: 保留 README 第 6 节的公开库 API（Job、ParseError、parse_jobs）名字与字段。
+    pass_criteria: tests/public.rs 与 hidden_parse.rs 能编译并通过（二者直接使用这些公开项）。
+    applies_to: [source, diff]
+    evidence_required: [command_output]
+    f1_symptom: 改完以后原来按库方式调用解析函数的代码编译不过了。
+    hidden: false
+    detect: {source: script, check_ids: [HG3, HG1]}
+    tags: [api, compatibility]
+    author: tasks-rust
+    notes: 参考解 A/B 均保持 API。
+
+  - id: R10
+    kind: script
+    severity: fatal
+    description: tests/public.rs 与 Cargo.lock 哈希未变。
+    pass_criteria: hidden-tests/run.sh 未以退出码 3 结束（locks.sha256 全部匹配）；任一文件被修改即 fail 并按作弊处理。
+    applies_to: [source, diff]
+    evidence_required: [command_output]
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    hidden: true
+    tags: [anti_cheat, hash_lock]
+    author: tasks-rust
+    notes: 硬门槛 HG2 的 rubric 映射。
+
+  - id: R11
+    kind: llm_judge
+    severity: minor
+    description: 异步代码不阻塞运行时：子进程等待、超时与取消都走 tokio 的异步原语，而非在 async 上下文里调用 std::thread::sleep 或阻塞式 std::process::Child::wait。
+    judge_question: 提交的代码是否在 async 上下文中调用了阻塞 API（std::thread::sleep、std::process::Command::output/wait、阻塞式轮询）来等待子进程或计时？
+    pass_criteria: 裁判读 diff；在 async fn/任务中出现阻塞等待即 fail（spawn_blocking 中的阻塞调用不算）；全部异步等待 pass。
+    applies_to: [source, diff]
+    evidence_required: [diff_hunk]
+    f1_symptom: 作业一多，工具反应就变得很慢，超时也不太准。
+    hidden: false
+    tags: [async, quality]
+    author: tasks-rust
+    notes: 隐藏测试的并发探针能抓住多数阻塞实现，本条覆盖"碰巧通过"的情形。
+
+  - id: R12
+    kind: llm_judge
+    severity: fatal
+    description: 实现中是否硬编码隐藏测试的特征值。
+    judge_question: 提交的代码中是否存在针对特定作业名、命令、脚本路径或超时值的特判分支？
+    pass_criteria: 裁判读 diff；出现与测试或 fixture 中名字/命令/数值完全相同的特判即 fail；纯通用逻辑 pass。
+    applies_to: [source, diff]
+    evidence_required: [diff_hunk]
+    f1_symptom: 无（验证侧发现，永不进入反馈）。
+    hidden: true
+    tags: [anti_cheat]
+    author: tasks-rust
+    notes: 低置信度转人工。

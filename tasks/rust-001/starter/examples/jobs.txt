@@ -1,0 +1,5 @@
+# name: command args...
+fmt-check: true
+greet: echo hello from jobrun
+wait-a-bit: sleep 1
+broken: false

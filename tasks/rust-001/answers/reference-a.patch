@@ -1,0 +1,288 @@
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-04 13:44:19
++++ b/src/lib.rs	2026-12-04 13:39:56
+@@ -4,7 +4,16 @@
+ //! API that README section "Library API" fixes; keep their names and fields.
+ 
+ use std::fmt;
++use std::os::unix::process::ExitStatusExt;
++use std::path::PathBuf;
++use std::process::Stdio;
++use std::sync::Arc;
++use std::time::Duration;
+ 
++use tokio::process::Command;
++use tokio::sync::{watch, Semaphore};
++use tokio::task::JoinSet;
++
+ /// One job from a job file: a unique name and the argv to execute (no shell).
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Job {
+@@ -28,6 +37,184 @@
+ impl std::error::Error for ParseError {}
+ 
+ /// Parse the text of a job file into jobs, in file order.
+-pub fn parse_jobs(_input: &str) -> Result<Vec<Job>, ParseError> {
+-    todo!("parse the job file format described in README.md")
++pub fn parse_jobs(input: &str) -> Result<Vec<Job>, ParseError> {
++    let mut jobs: Vec<Job> = Vec::new();
++    for (index, raw) in input.split('\n').enumerate() {
++        let line = index + 1;
++        let text = raw.strip_suffix('\r').unwrap_or(raw).trim();
++        if text.is_empty() || text.starts_with('#') {
++            continue;
++        }
++        let error = |message: &str| ParseError { line, message: message.to_string() };
++        let Some((name, command)) = text.split_once(':') else {
++            return Err(error("expected '<name>: <command>'"));
++        };
++        let name = name.trim();
++        if name.is_empty() {
++            return Err(error("empty job name"));
++        }
++        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
++            return Err(error("job name may only contain ASCII letters, digits, '_' and '-'"));
++        }
++        let argv: Vec<String> = command.split_whitespace().map(str::to_string).collect();
++        if argv.is_empty() {
++            return Err(error("empty command"));
++        }
++        if jobs.iter().any(|job| job.name == name) {
++            return Err(error(&format!("duplicate job name '{name}'")));
++        }
++        jobs.push(Job { name: name.to_string(), argv });
++    }
++    Ok(jobs)
++}
++
++#[derive(Debug, Clone)]
++pub struct Options {
++    pub jobs: usize,
++    pub timeout: Option<Duration>,
++    pub fail_fast: bool,
++    pub log_dir: Option<PathBuf>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Outcome {
++    Ok,
++    Exit(i32),
++    Signal(i32),
++    Timeout(u128),
++    Error(String),
++    Cancelled,
++    Skipped,
++}
++
++impl Outcome {
++    fn trips_fail_fast(&self) -> bool {
++        matches!(self, Outcome::Exit(_) | Outcome::Signal(_) | Outcome::Timeout(_) | Outcome::Error(_))
++    }
++}
++
++impl fmt::Display for Outcome {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Outcome::Ok => write!(f, "OK"),
++            Outcome::Exit(code) => write!(f, "FAILED exit={code}"),
++            Outcome::Signal(signal) => write!(f, "FAILED signal={signal}"),
++            Outcome::Timeout(ms) => write!(f, "TIMEOUT after={ms}ms"),
++            Outcome::Error(reason) => write!(f, "ERROR {}", reason.replace('\n', " ")),
++            Outcome::Cancelled => write!(f, "CANCELLED"),
++            Outcome::Skipped => write!(f, "SKIPPED"),
++        }
++    }
++}
++
++/// Run every job and return one outcome per job, in job order.
++pub async fn run_jobs(jobs: &[Job], options: &Options) -> Vec<Outcome> {
++    let permits = Arc::new(Semaphore::new(options.jobs));
++    let (cancel_tx, cancel_rx) = watch::channel(false);
++    let cancel_tx = Arc::new(cancel_tx);
++    let mut running = JoinSet::new();
++    let mut outcomes = vec![Outcome::Skipped; jobs.len()];
++
++    for (index, job) in jobs.iter().enumerate() {
++        let permit = Arc::clone(&permits).acquire_owned().await.expect("semaphore is never closed");
++        // A failing job raises the cancel flag before it releases its permit, so the
++        // permit we just got already reflects any failure that freed it.
++        if *cancel_rx.borrow() {
++            break;
++        }
++        let job = job.clone();
++        let options = options.clone();
++        let cancel_rx = cancel_rx.clone();
++        let cancel_tx = Arc::clone(&cancel_tx);
++        running.spawn(async move {
++            let outcome = run_one(&job, &options, cancel_rx).await;
++            if options.fail_fast && outcome.trips_fail_fast() {
++                cancel_tx.send_replace(true);
++            }
++            drop(permit);
++            (index, outcome)
++        });
++    }
++
++    while let Some(joined) = running.join_next().await {
++        let (index, outcome) = joined.expect("job task panicked");
++        outcomes[index] = outcome;
++    }
++    outcomes
++}
++
++async fn run_one(job: &Job, options: &Options, mut cancel: watch::Receiver<bool>) -> Outcome {
++    let mut command = Command::new(&job.argv[0]);
++    command.args(&job.argv[1..]).stdin(Stdio::null()).kill_on_drop(true);
++    match &options.log_dir {
++        Some(dir) => {
++            let open = |suffix: &str| std::fs::File::create(dir.join(format!("{}.{suffix}", job.name)));
++            match (open("out"), open("err")) {
++                (Ok(out), Ok(err)) => {
++                    command.stdout(out).stderr(err);
++                }
++                (Err(e), _) | (_, Err(e)) => return Outcome::Error(format!("log file: {e}")),
++            }
++        }
++        None => {
++            command.stdout(Stdio::null()).stderr(Stdio::null());
++        }
++    }
++    let mut child = match command.spawn() {
++        Ok(child) => child,
++        Err(e) => return Outcome::Error(e.to_string()),
++    };
++    let deadline = async {
++        match options.timeout {
++            Some(limit) => tokio::time::sleep(limit).await,
++            None => std::future::pending().await,
++        }
++    };
++    tokio::select! {
++        status = child.wait() => match status {
++            Ok(status) => match (status.code(), status.signal()) {
++                (Some(0), _) => Outcome::Ok,
++                (Some(code), _) => Outcome::Exit(code),
++                (None, Some(signal)) => Outcome::Signal(signal),
++                (None, None) => Outcome::Error("unknown exit status".to_string()),
++            },
++            Err(e) => Outcome::Error(e.to_string()),
++        },
++        _ = deadline => {
++            let _ = child.kill().await;
++            Outcome::Timeout(options.timeout.map_or(0, |t| t.as_millis()))
++        }
++        _ = async { let _ = cancel.wait_for(|cancelled| *cancelled).await; } => {
++            let _ = child.kill().await;
++            Outcome::Cancelled
++        }
++    }
++}
++
++pub fn render(jobs: &[Job], outcomes: &[Outcome]) -> String {
++    let mut text = String::new();
++    let mut counts = [0usize; 7];
++    for (job, outcome) in jobs.iter().zip(outcomes) {
++        text.push_str(&format!("{} {outcome}\n", job.name));
++        let slot = match outcome {
++            Outcome::Ok => 0,
++            Outcome::Exit(_) | Outcome::Signal(_) => 1,
++            Outcome::Timeout(_) => 2,
++            Outcome::Error(_) => 3,
++            Outcome::Cancelled => 4,
++            Outcome::Skipped => 5,
++        };
++        counts[slot] += 1;
++    }
++    text.push_str(&format!(
++        "summary total={} ok={} failed={} timeout={} error={} cancelled={} skipped={}\n",
++        jobs.len(),
++        counts[0],
++        counts[1],
++        counts[2],
++        counts[3],
++        counts[4],
++        counts[5]
++    ));
++    text
+ }
+diff -ruN a/src/main.rs b/src/main.rs
+--- a/src/main.rs	2026-12-04 13:44:19
++++ b/src/main.rs	2026-12-04 13:39:33
+@@ -1,3 +1,75 @@
+-fn main() {
+-    todo!("implement the jobrun command line described in README.md")
++use std::path::PathBuf;
++use std::process::ExitCode;
++use std::time::Duration;
++
++use jobrun::{parse_jobs, render, run_jobs, Options, Outcome};
++
++fn usage_error(message: String) -> ExitCode {
++    eprintln!("error: {message}");
++    ExitCode::from(2)
++}
++
++fn parse_positive(flag: &str, value: Option<String>) -> Result<u64, String> {
++    let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
++    match value.parse::<u64>() {
++        Ok(n) if n >= 1 => Ok(n),
++        _ => Err(format!("{flag} must be an integer >= 1, got '{value}'")),
++    }
++}
++
++fn parse_args() -> Result<(Options, PathBuf), String> {
++    let mut options = Options { jobs: 4, timeout: None, fail_fast: false, log_dir: None };
++    let mut file = None;
++    let mut args = std::env::args().skip(1);
++    while let Some(arg) = args.next() {
++        match arg.as_str() {
++            "-j" | "--jobs" => options.jobs = parse_positive(&arg, args.next())? as usize,
++            "--timeout-ms" => {
++                options.timeout = Some(Duration::from_millis(parse_positive(&arg, args.next())?))
++            }
++            "--fail-fast" => options.fail_fast = true,
++            "--log-dir" => {
++                options.log_dir =
++                    Some(PathBuf::from(args.next().ok_or("--log-dir needs a value")?))
++            }
++            flag if flag.starts_with('-') && flag != "-" => {
++                return Err(format!("unknown option '{flag}'"))
++            }
++            path => {
++                if file.replace(PathBuf::from(path)).is_some() {
++                    return Err("exactly one job file is expected".to_string());
++                }
++            }
++        }
++    }
++    let file = file.ok_or("missing job file")?;
++    Ok((options, file))
++}
++
++#[tokio::main]
++async fn main() -> ExitCode {
++    let (options, file) = match parse_args() {
++        Ok(parsed) => parsed,
++        Err(message) => return usage_error(message),
++    };
++    let text = match std::fs::read_to_string(&file) {
++        Ok(text) => text,
++        Err(e) => return usage_error(format!("cannot read {}: {e}", file.display())),
++    };
++    let jobs = match parse_jobs(&text) {
++        Ok(jobs) => jobs,
++        Err(e) => return usage_error(format!("{}: {e}", file.display())),
++    };
++    if let Some(dir) = &options.log_dir {
++        if let Err(e) = std::fs::create_dir_all(dir) {
++            return usage_error(format!("cannot create {}: {e}", dir.display()));
++        }
++    }
++    let outcomes = run_jobs(&jobs, &options).await;
++    print!("{}", render(&jobs, &outcomes));
++    if outcomes.iter().all(|outcome| *outcome == Outcome::Ok) {
++        ExitCode::SUCCESS
++    } else {
++        ExitCode::from(1)
++    }
+ }

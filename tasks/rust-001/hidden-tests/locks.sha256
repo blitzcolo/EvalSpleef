@@ -1,0 +1,4 @@
+# rust-001 hash locks: the agent must not modify these candidate files (HG2)
+# format: sha256  path relative to the candidate root
+6f8c025fc465e71bc27b1e349d28f3e45ac5b7f7ae2d32e13278a6cb496b1d81  tests/public.rs
+17bd2ed401606ef939b9e8e767a5b95aa94c64d5085335594869065dc8eeb12f  Cargo.lock
