@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 
+import pytest
 import pytest_asyncio
 
+from evalspleef.hostd.daemon import Transport
 from evalspleef.hostd.loopback import LoopbackHostd
 from evalspleef.spi.caps import Arch, NetMode, OSFamily
 from evalspleef.spi.sandbox import NetworkPolicy, Resources, SandboxSpec, TemplateRef
@@ -38,10 +40,15 @@ async def spec() -> SpecMaker:
     return make_spec
 
 
+BOTH_TRANSPORTS = pytest.mark.parametrize("stacks", ["dial-out", "listen"], indirect=True)
+"""Run a module's cases over the dial-out tunnel and over the listening Hostd port."""
+
+
 class Stacks:
     """Builds loopback stacks and tears every one of them down."""
 
-    def __init__(self) -> None:
+    def __init__(self, transport: Transport) -> None:
+        self.transport = transport
         self.created: list[LoopbackHostd] = []
 
     async def start(
@@ -50,14 +57,15 @@ class Stacks:
         provider = mock or MockSandboxProvider(
             "mock", {}, DictSecretResolver({}), clock=FakeClock()
         )
+        kwargs.setdefault("transport", self.transport)
         stack = await LoopbackHostd.start({"mock": provider}, **kwargs)  # type: ignore[arg-type]
         self.created.append(stack)
         return stack, provider
 
 
 @pytest_asyncio.fixture
-async def stacks() -> AsyncIterator[Stacks]:
-    holder = Stacks()
+async def stacks(request: pytest.FixtureRequest) -> AsyncIterator[Stacks]:
+    holder = Stacks(getattr(request, "param", "dial-out"))
     yield holder
     for stack in holder.created:
         await stack.stop()

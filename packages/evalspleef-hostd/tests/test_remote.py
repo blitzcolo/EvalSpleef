@@ -22,8 +22,12 @@ from evalspleef.spi.errors import (
 )
 from evalspleef.spi.sandbox import NetworkPolicy, WritablePath
 
+from .conftest import BOTH_TRANSPORTS
+
 if TYPE_CHECKING:
     from conftest import SpecMaker, Stacks
+
+pytestmark = BOTH_TRANSPORTS
 
 TIMEOUT_S = 30
 

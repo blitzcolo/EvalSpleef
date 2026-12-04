@@ -22,7 +22,9 @@ from opentelemetry.util._once import Once
 from evalspleef.hostd.remote import RemoteSandbox
 from evalspleef.spi.errors import SandboxLost
 
-from .conftest import SpecMaker, Stacks
+from .conftest import BOTH_TRANSPORTS, SpecMaker, Stacks
+
+pytestmark = BOTH_TRANSPORTS
 
 
 @pytest.fixture

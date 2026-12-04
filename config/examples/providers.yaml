@@ -33,14 +33,16 @@ sandbox_instances:
     config: {}
     limits:
       max_concurrency: 8
-  # remote-mac-mini: # a host running spleef-hostd, reached over mutual-TLS gRPC (TECH-DESIGN 7.5)
+  # remote-mac-mini: # a host running spleef-hostd (TECH-DESIGN 7.5); it dials out to the
+  #   # hostd-gateway running in this process over one mTLS tunnel, so it needs no inbound port
   #   adapter: remote
   #   config:
-  #     address: "mac-mini.lan:7443"
+  #     host_id: mac-mini # the id the host registered with
   #     provider: tart # the instance name on that host
-  #     ca_file: /etc/spleef/ca.pem
-  #     cert_file: /etc/spleef/control.pem
-  #     key_file: /etc/spleef/control-key.pem
+  #     # gateway: default # name of the in-process hostd-gateway; no spleef command starts
+  #     # one yet (its host registry lives in memory), see PLAN.md "Backlog round (2026-12-04)"
+  #     # A host with `transport: listen` is dialed instead: replace host_id with
+  #     # address: "mac-mini.lan:7443" plus ca_file, cert_file and key_file.
   #   limits: {max_concurrency: 2}
   # novita: # Novita Agent Sandbox, discontinued 2026-11-09 (packages/adapters/evalspleef-sbx-e2b-family)
   #   adapter: novita-sandbox

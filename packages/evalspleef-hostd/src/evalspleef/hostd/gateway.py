@@ -1,24 +1,29 @@
 """hostd-gateway: the control-plane side that daemons dial out to.
 
 Two listeners with different trust: registration (TLS with server authentication only, the caller
-presents a one-time token instead of a certificate) and the mTLS gateway (heartbeat, certificate
-renewal, reclaimed-sandbox reports) that requires a certificate issued by our CA.
+presents a one-time token instead of a certificate) and the mTLS gateway that requires a
+certificate issued by our CA. On the mTLS port a daemon keeps its dial-out tunnel: heartbeats,
+certificate renewal and reclaimed-sandbox reports flow up it, and every RemoteProvider call for
+that host flows down it (``tunnels``), so a host behind NAT needs no inbound port.
 """
 
 from __future__ import annotations
 
 # mypy: disable-error-code="import-untyped"
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import grpc
 from google.protobuf import json_format
 
+from evalspleef.spi.errors import SandboxLost
+
 from ._pb import hostd_pb2 as pb
 from .clock import Clock, SystemClock
 from .hosts import HostMode, HostRegistry, ReclaimedRecord
-from .rpcerrors import HostdAuthError, unary_guard
+from .hub import DEFAULT_HUB, TunnelHub, publish_hub, withdraw_hub
+from .rpcerrors import HostdAuthError, stream_guard, unary_guard
 from .security import (
     CertificateAuthority,
     ClientCredentials,
@@ -27,7 +32,11 @@ from .security import (
     peer_common_name,
 )
 from .stubs import add_gateway_service, add_registration_service
-from .wire import SERVER_OPTIONS
+from .tunnel import TunnelContext, TunnelDispatcher, TunnelEndpoint, pump
+from .wire import GATEWAY_METHODS, SERVER_OPTIONS
+
+HELLO_TIMEOUT_S = 10.0
+CONTROL_ID_PREFIX = "control"
 
 
 def _require_identity(context: Any, host_id: str) -> None:
@@ -92,7 +101,8 @@ class _GatewayService:
     async def Renew(self, request: pb.RenewRequest, context: Any) -> pb.RegisterResponse:
         _require_identity(context, request.host_id)
         record = self._gateway.registry.get(request.host_id)
-        names = [record.service_address.rsplit(":", 1)[0]]
+        # A dial-out host serves nothing, so its certificate names no address.
+        names = [record.service_address.rsplit(":", 1)[0]] if record.service_address else []
         cert_pem = self._gateway.ca.sign_csr(
             request.csr_pem, common_name=request.host_id, names=names
         )
@@ -113,6 +123,36 @@ class _GatewayService:
             ],
         )
         return pb.Empty()
+
+    @stream_guard
+    async def Tunnel(
+        self, request_iterator: AsyncIterator[pb.TunnelFrame], context: Any
+    ) -> AsyncIterator[pb.TunnelFrame]:
+        frames = request_iterator.__aiter__()
+        try:
+            hello = await asyncio.wait_for(anext(frames), HELLO_TIMEOUT_S)
+        except (StopAsyncIteration, TimeoutError):
+            raise HostdAuthError("tunnel opened without a hello") from None
+        host_id = hello.hello.host_id
+        _require_identity(context, host_id)
+        try:
+            self._gateway.registry.get(host_id)
+        except SandboxLost:
+            raise HostdAuthError(f"host {host_id!r} is not registered") from None
+        endpoint = TunnelEndpoint(CONTROL_ID_PREFIX)
+        endpoint.send(pb.TunnelFrame(hello=pb.TunnelHello(host_id=host_id)))
+        dispatcher = TunnelDispatcher(self, endpoint, TunnelContext(host_id), GATEWAY_METHODS)
+        tunnels = self._gateway.tunnels
+        tunnels.attach(host_id, endpoint)
+        reader = asyncio.create_task(pump(frames, dispatcher))
+        try:
+            async for frame in endpoint.outgoing():
+                yield frame
+        finally:
+            tunnels.detach(host_id, endpoint)
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+            await dispatcher.close()
 
 
 _MODES: dict[str, HostMode] = {
@@ -140,10 +180,15 @@ class HostGateway:
         *,
         clock: Clock | None = None,
         server_names: Sequence[str] = ("localhost", "127.0.0.1"),
+        name: str = DEFAULT_HUB,
     ) -> None:
         self.ca = ca
         self.registry = registry
         self.tokens = tokens
+        self.tunnels = TunnelHub()
+        """Dial-out tunnels by host id; RemoteProviders for those hosts call through it."""
+        self.name = name
+        """Under this name RemoteProviders built from configuration find ``tunnels``."""
         self._clock = clock or SystemClock()
         self._server_names = tuple(server_names)
         self._servers: list[grpc.aio.Server] = []
@@ -173,8 +218,11 @@ class HostGateway:
         )
         self._servers = [registration, mtls]
         await asyncio.gather(*(server.start() for server in self._servers))
+        self.tunnels.bind(asyncio.get_running_loop())
+        publish_hub(self.name, self.tunnels)
 
     async def stop(self, grace: float | None = None) -> None:
+        withdraw_hub(self.name, self.tunnels)
         await asyncio.gather(*(server.stop(grace) for server in self._servers))
         self._servers = []
 

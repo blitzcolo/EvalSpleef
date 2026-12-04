@@ -84,6 +84,12 @@ def error_name(error: SpleefError) -> str:
     return SandboxCreateError.__name__
 
 
+def error_from_wire(name: str, message: str) -> SpleefError | None:
+    """Rebuild a typed error sent as tunnel metadata, if the class is known."""
+    error_type = _BY_NAME.get(name)
+    return error_type(message) if error_type is not None else None
+
+
 async def abort_with(context: Any, error: SpleefError) -> None:
     """Terminate the RPC carrying the typed error; never returns."""
     await context.abort(

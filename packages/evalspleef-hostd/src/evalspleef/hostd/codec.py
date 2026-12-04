@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from evalspleef.spi.caps import AllowKind, Arch, Isolation, NetMode, OSFamily
+from evalspleef.spi.environment import ExecutionEnvironment, MachineFacts, RuntimeFacts
 from evalspleef.spi.isolation import InvariantEntry, IsolationProfile
 from evalspleef.spi.sandbox import (
     EnforcedLimit,
@@ -168,6 +169,7 @@ def capabilities_to_pb(caps: SandboxCapabilities) -> pb.SandboxCapabilities:
         writable_paths=caps.writable_paths,
         read_only_upload=caps.read_only_upload,
         verify_root=caps.verify_root,
+        template_kinds=sorted(caps.template_kinds),
     )
     if caps.max_concurrency is not None:
         message.max_concurrency = caps.max_concurrency
@@ -206,9 +208,37 @@ def capabilities_from_pb(message: pb.SandboxCapabilities) -> SandboxCapabilities
         writable_paths=message.writable_paths,
         read_only_upload=message.read_only_upload,
     )
+    if message.template_kinds:  # empty from daemons older than the field: the SPI default holds
+        caps = dataclasses.replace(
+            caps,
+            template_kinds=frozenset(cast(TemplateKind, item) for item in message.template_kinds),
+        )
     if message.HasField("verify_root"):
         return dataclasses.replace(caps, verify_root=message.verify_root)
     return caps
+
+
+# -- execution environment ----------------------------------------------------------
+
+
+def environment_to_pb(environment: ExecutionEnvironment) -> pb.JsonDocument:
+    return pb.JsonDocument(json=to_json(environment.to_dict()))
+
+
+def _known(facts: type[Any], document: Any) -> dict[str, Any]:
+    """The fields this side knows; a newer daemon may report more."""
+    names = {item.name for item in dataclasses.fields(facts)}
+    return {key: value for key, value in dict(document or {}).items() if key in names}
+
+
+def environment_from_pb(message: pb.JsonDocument) -> ExecutionEnvironment:
+    document = from_json(message.json)
+    return ExecutionEnvironment(
+        host=MachineFacts(**_known(MachineFacts, document.get("host"))),
+        runtime=RuntimeFacts(**_known(RuntimeFacts, document.get("runtime"))),
+        guest=MachineFacts(**_known(MachineFacts, document.get("guest"))),
+        extra={str(key): str(value) for key, value in (document.get("extra") or {}).items()},
+    )
 
 
 def _optional(message: Any, name: str) -> str | None:

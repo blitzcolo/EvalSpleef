@@ -1,8 +1,9 @@
 """The host daemon: local sandbox providers exposed to the control plane (TECH-DESIGN 7.5).
 
-The daemon dials out to hostd-gateway to register (one-time token -> client certificate) and to
-heartbeat, and serves the ``Hostd`` gRPC service on an mTLS port the control plane's
-RemoteProvider calls. It owns what must hold even when disconnected: the per-provider concurrency
+The daemon dials out to hostd-gateway to register (one-time token -> client certificate), then
+keeps one outbound mTLS tunnel that carries its heartbeats and every ``Hostd`` call from the
+control plane (``dial-out``, the default: no inbound port, works behind NAT). The ``listen``
+transport instead serves ``Hostd`` on an mTLS port the RemoteProvider dials. The daemon owns what must hold even when disconnected: the per-provider concurrency
 cap and the local TTL guard that destroys instances past their lifetime.
 """
 
@@ -44,6 +45,7 @@ from evalspleef.telemetry import configure_tracing, flush_tracing
 from . import codec, tracing, transfer
 from ._pb import hostd_pb2 as pb
 from .clock import Clock, SystemClock
+from .dialout import Backoff, TunnelClient
 from .hosts import HEARTBEAT_INTERVAL_S, HostMode
 from .rpcerrors import (
     Handler,
@@ -62,6 +64,8 @@ from .security import (
     peer_common_name,
 )
 from .stubs import add_hostd_service, gateway_stub, registration_stub
+from .tunnel import TunnelContext, TunnelUnavailable
+from .tunnel_stub import TunnelStub
 from .wire import CHANNEL_OPTIONS, SERVER_OPTIONS
 
 logger = logging.getLogger(__name__)
@@ -70,6 +74,7 @@ HOSTD_VERSION = "0.1.0"
 TTL_GUARD_INTERVAL_S = 5.0
 OutputStream = Literal["stdout", "stderr"]
 CallKind = Literal["create", "sandbox", "control", "admin"]
+Transport = Literal["dial-out", "listen"]
 
 
 class NoSecrets:
@@ -151,6 +156,8 @@ class HostDaemon:
         """Deadline for heartbeat and report calls; they wait for a reconnect within it."""
         self._hosted: dict[str, HostedProvider] = {}
         self._pending_reclaimed: list[pb.ReclaimedSandbox] = []
+        self._report_lock = asyncio.Lock()
+        """One reclaimed report at a time: a reconnect heartbeat and the loop's may overlap."""
         self.connected = True
         self._link: ControlLink | None = None
         self._credentials: ClientCredentials | None = None
@@ -158,6 +165,12 @@ class HostDaemon:
         self._served_generation = 0
         self._server: grpc.aio.Server | None = None
         self._gateway_channel: grpc.aio.Channel | None = None
+        self.tunnel: TunnelClient | None = None
+        self._tunnel_task: asyncio.Task[None] | None = None
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
 
     # -- providers -------------------------------------------------------------------
 
@@ -205,6 +218,8 @@ class HostDaemon:
     # -- admission --------------------------------------------------------------------
 
     def authorize(self, context: Any) -> None:
+        if isinstance(context, TunnelContext):
+            return  # the daemon's own TLS handshake authenticated the gateway on this stream
         peer = peer_common_name(context)
         if peer is None or peer not in self._allowed_clients:
             raise HostdAuthError(f"client identity {peer!r} is not allowed to call this host")
@@ -383,10 +398,31 @@ class HostDaemon:
         self._server = server
         return int(port)
 
+    def dial_out(self, backoff: Backoff | None = None) -> None:
+        """Open the tunnel to hostd-gateway and keep it up; needs registered credentials."""
+        self.connected = False  # until the tunnel's first heartbeat; no warning before it
+        self.tunnel = TunnelClient(self, _HostdService(self), backoff or Backoff())
+        self._tunnel_task = asyncio.create_task(self.tunnel.run())
+
+    def dial_target(self) -> tuple[str, Any, list[tuple[str, Any]]]:
+        """Address, channel credentials and options for a new connection to the gateway."""
+        if self._link is None or self._credentials is None:
+            raise HostdAuthError("daemon is not registered with a control plane")
+        return (
+            self._link.gateway_address,
+            self._credentials.channel_credentials(),
+            self._channel_options(),
+        )
+
     async def stop_serving(self, grace: float | None = None) -> None:
+        """Stop taking control-plane calls: close the listener or drop the tunnel."""
         if self._server is not None:
             await self._server.stop(grace)
             self._server = None
+        if self._tunnel_task is not None:
+            self._tunnel_task.cancel()
+            await asyncio.gather(self._tunnel_task, return_exceptions=True)
+            self._tunnel_task = None
 
     async def close(self) -> None:
         await self.stop_serving()
@@ -407,11 +443,14 @@ class HostDaemon:
         link: ControlLink,
         token: str,
         *,
-        listen_address: str,
+        listen_address: str | None = None,
         advertise_address: str | None = None,
         service_names: Sequence[str] = ("localhost", "127.0.0.1"),
     ) -> ClientCredentials:
-        """Exchange the one-time token for a client certificate; the private key stays here."""
+        """Exchange the one-time token for a client certificate; the private key stays here.
+
+        A dial-out daemon passes no address and no service names: it serves nothing.
+        """
         self._link = link
         key_pem, csr_pem = generate_key_and_csr(self.host_id)
         channel = grpc.aio.secure_channel(
@@ -425,7 +464,7 @@ class HostDaemon:
                     host_id=self.host_id,
                     token=token,
                     csr_pem=csr_pem,
-                    service_address=advertise_address or listen_address,
+                    service_address=advertise_address or listen_address or "",
                     service_names=list(service_names),
                     info=self.host_info(),
                 ),
@@ -448,6 +487,8 @@ class HostDaemon:
     def _gateway_stub(self) -> Any:
         if self._link is None or self._credentials is None:
             raise HostdAuthError("daemon is not registered with a control plane")
+        if self.tunnel is not None:
+            return TunnelStub(self.tunnel.session)
         if self._gateway_channel is None:
             self._gateway_channel = grpc.aio.secure_channel(
                 self._link.gateway_address,
@@ -468,9 +509,9 @@ class HostDaemon:
             await self._gateway_stub().Heartbeat(
                 request, timeout=self.control_timeout_s, wait_for_ready=True
             )
-        except grpc.aio.AioRpcError as exc:
+        except (grpc.aio.AioRpcError, TunnelUnavailable) as exc:
             if self.connected:
-                logger.warning("heartbeat to the control plane failed: %s", exc.code().name)
+                logger.warning("heartbeat to the control plane failed: %s", _reason(exc))
             self.connected = False
             return False
         self.connected = True
@@ -478,19 +519,20 @@ class HostDaemon:
         return True
 
     async def _flush_reclaimed(self) -> None:
-        if not self._pending_reclaimed:
-            return
-        batch = list(self._pending_reclaimed)
-        try:
-            await self._gateway_stub().ReportReclaimed(
-                pb.ReclaimedReport(host_id=self.host_id, reclaimed=batch),
-                timeout=self.control_timeout_s,
-                wait_for_ready=True,
-            )
-        except grpc.aio.AioRpcError as exc:
-            logger.warning("could not report reclaimed sandboxes: %s", exc.code().name)
-            return
-        del self._pending_reclaimed[: len(batch)]
+        async with self._report_lock:
+            if not self._pending_reclaimed:
+                return
+            batch = list(self._pending_reclaimed)
+            try:
+                await self._gateway_stub().ReportReclaimed(
+                    pb.ReclaimedReport(host_id=self.host_id, reclaimed=batch),
+                    timeout=self.control_timeout_s,
+                    wait_for_ready=True,
+                )
+            except (grpc.aio.AioRpcError, TunnelUnavailable) as exc:
+                logger.warning("could not report reclaimed sandboxes: %s", _reason(exc))
+                return
+            del self._pending_reclaimed[: len(batch)]
 
     async def rotate_if_due(self) -> bool:
         """Renew the certificate through the gateway once it is within the rotation margin."""
@@ -504,6 +546,9 @@ class HostDaemon:
             )
         except grpc.aio.AioRpcError as exc:
             raise translate(exc, fallback=SandboxCreateError) from exc
+        except TunnelUnavailable as exc:
+            raise SandboxCreateError(f"certificate renewal failed: {exc}") from exc
+        # A live tunnel keeps its handshake; the next connection presents the new certificate.
         self._credentials = ClientCredentials(
             ca_pem=bytes(response.ca_pem), cert_pem=bytes(response.cert_pem), key_pem=key_pem
         )
@@ -533,6 +578,10 @@ class HostDaemon:
 
     def scratch_dir(self) -> Path:
         return Path(tempfile.mkdtemp(prefix="hostd-", dir=self._work_dir))
+
+
+def _reason(exc: grpc.aio.AioRpcError | TunnelUnavailable) -> str:
+    return exc.code().name if isinstance(exc, grpc.aio.AioRpcError) else str(exc)
 
 
 def _annotate_request(request: Any) -> None:
@@ -754,6 +803,11 @@ class _HostdService:
     async def SetMaintenance(self, request: pb.ModeRequest, context: Any) -> Any:
         return pb.HostMode(mode=self.daemon.set_maintenance(request.enabled))
 
+    @_service_call("control")
+    async def Environment(self, request: pb.ProviderRef, context: Any) -> Any:
+        environment = await self.daemon.hosted(request.provider).provider.environment()
+        return codec.environment_to_pb(environment)
+
 
 # -- configuration and entry point ---------------------------------------------------------------
 
@@ -761,8 +815,10 @@ class _HostdService:
 @dataclass(frozen=True)
 class DaemonConfig:
     host_id: str
-    listen: str
-    advertise: str
+    transport: Transport
+    listen: str | None
+    """Only for the ``listen`` transport: where the Hostd service binds."""
+    advertise: str | None
     service_names: tuple[str, ...]
     link: ControlLink
     credentials_dir: Path
@@ -779,12 +835,22 @@ class DaemonConfig:
             raise ValueError(f"{path}: expected a mapping at the top level")
         control = raw["control"]
         base = path.parent
-        listen = str(raw["listen"])
+        transport = raw.get("transport", "dial-out")
+        if transport not in ("dial-out", "listen"):
+            raise ValueError(f"{path}: transport must be 'dial-out' or 'listen', got {transport!r}")
+        listen: str | None = None
+        advertise: str | None = None
+        service_names: tuple[str, ...] = ()
+        if transport == "listen":
+            listen = str(raw["listen"])
+            advertise = str(raw.get("advertise", listen))
+            service_names = tuple(raw.get("service_names", ["localhost", "127.0.0.1"]))
         return cls(
             host_id=str(raw["host_id"]),
+            transport=transport,
             listen=listen,
-            advertise=str(raw.get("advertise", listen)),
-            service_names=tuple(raw.get("service_names", ["localhost", "127.0.0.1"])),
+            advertise=advertise,
+            service_names=service_names,
             link=ControlLink(
                 registration_address=str(control["registration_address"]),
                 gateway_address=str(control["gateway_address"]),
@@ -839,7 +905,7 @@ def _store_credentials(directory: Path, credentials: ClientCredentials) -> None:
 
 
 async def run_daemon(config: DaemonConfig) -> None:
-    """Register (or reuse stored credentials), serve, heartbeat and guard TTLs until signalled."""
+    """Register (or reuse stored credentials), take calls, heartbeat and guard TTLs until signalled."""
     # A no-op unless an OTLP endpoint is configured; spans flush again at shutdown.
     configure_tracing(tracing.SERVICE_NAME)
     daemon = build_daemon(config)
@@ -863,7 +929,10 @@ async def run_daemon(config: DaemonConfig) -> None:
             service_names=config.service_names,
         )
         _store_credentials(config.credentials_dir, credentials)
-    await daemon.serve(config.listen, credentials)
+    if config.listen is not None:
+        await daemon.serve(config.listen, credentials)
+    else:
+        daemon.dial_out()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGINT, signal.SIGTERM):

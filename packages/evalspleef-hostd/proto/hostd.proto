@@ -2,9 +2,10 @@
 //
 // Two directions, both mTLS gRPC:
 //   * HostRegistration / HostGateway are served by the control plane (hostd-gateway).
-//     The daemon dials OUT to them: it registers with a one-time token, then heartbeats.
-//   * Hostd is served by the daemon on the address it advertised at registration. The
-//     control plane's RemoteProvider dials it to forward SPI calls.
+//     The daemon dials OUT to them: it registers with a one-time token, then keeps one
+//     bidirectional mTLS Tunnel stream for heartbeats, renewal and every SPI call.
+//   * Hostd remains available as an explicit legacy listening transport. Dial-out is the
+//     default and needs no daemon listener or advertised inbound address.
 //
 // Regenerate with proto/generate.sh. Never edit the generated *_pb2*.py files.
 syntax = "proto3";
@@ -84,6 +85,7 @@ message SandboxCapabilities {
   bool read_only_upload = 23;
   // Unset by daemons older than the field: the SPI default /verify applies.
   optional string verify_root = 24;
+  repeated string template_kinds = 25;
 }
 
 message InvariantEntry {
@@ -310,6 +312,7 @@ service Hostd {
   rpc Inventory(Empty) returns (HostInventory);
   rpc Drain(ModeRequest) returns (HostMode);
   rpc SetMaintenance(ModeRequest) returns (HostMode);
+  rpc Environment(ProviderRef) returns (JsonDocument);
 }
 
 // ---------------------------------------------------------------------------
@@ -387,4 +390,32 @@ service HostGateway {
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc Renew(RenewRequest) returns (RegisterResponse);
   rpc ReportReclaimed(ReclaimedReport) returns (Empty);
+  // After registration this is the only long-lived connection. The daemon opens it with a hello
+  // naming its host id (it must match its certificate) and the gateway answers with the same
+  // hello once it accepts the stream. Both peers then route concurrent unary and streaming calls
+  // by request_id; a method is present on requests and absent on responses. Upload opens with
+  // an empty "Upload" frame, sends one "UploadPart" frame per UploadMessage and an empty
+  // "UploadPart" end frame.
+  rpc Tunnel(stream TunnelFrame) returns (stream TunnelFrame);
+}
+
+message TunnelHello {
+  string host_id = 1;
+}
+
+message TunnelError {
+  string name = 1;  // SpleefError class name; empty means a transport/unknown failure
+  string message = 2;
+}
+
+message TunnelFrame {
+  string request_id = 1;
+  string method = 2;
+  bytes payload = 3;
+  bool end = 4;
+  bool cancel = 5;
+  TunnelError error = 6;
+  TunnelHello hello = 7;
+  // W3C trace context (traceparent, tracestate) of a frame that opens a call.
+  map<string, string> metadata = 8;
 }

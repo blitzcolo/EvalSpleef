@@ -98,7 +98,7 @@ class WritablePath(_message.Message):
     def __init__(self, path: _Optional[str] = ..., size_mb: _Optional[int] = ...) -> None: ...
 
 class SandboxCapabilities(_message.Message):
-    __slots__ = ("os_families", "arches", "isolation", "net_modes", "allowlist_kinds", "dynamic_network_policy", "streaming", "stdin", "snapshot", "snapshot_fanout", "pause_resume", "gui", "gpu", "port_expose", "host_mounts", "enforces_limits", "max_concurrency", "max_lifetime_s", "max_resources", "typical_start_s", "reset_cost_s", "writable_paths", "read_only_upload", "verify_root")
+    __slots__ = ("os_families", "arches", "isolation", "net_modes", "allowlist_kinds", "dynamic_network_policy", "streaming", "stdin", "snapshot", "snapshot_fanout", "pause_resume", "gui", "gpu", "port_expose", "host_mounts", "enforces_limits", "max_concurrency", "max_lifetime_s", "max_resources", "typical_start_s", "reset_cost_s", "writable_paths", "read_only_upload", "verify_root", "template_kinds")
     OS_FAMILIES_FIELD_NUMBER: _ClassVar[int]
     ARCHES_FIELD_NUMBER: _ClassVar[int]
     ISOLATION_FIELD_NUMBER: _ClassVar[int]
@@ -123,6 +123,7 @@ class SandboxCapabilities(_message.Message):
     WRITABLE_PATHS_FIELD_NUMBER: _ClassVar[int]
     READ_ONLY_UPLOAD_FIELD_NUMBER: _ClassVar[int]
     VERIFY_ROOT_FIELD_NUMBER: _ClassVar[int]
+    TEMPLATE_KINDS_FIELD_NUMBER: _ClassVar[int]
     os_families: _containers.RepeatedScalarFieldContainer[str]
     arches: _containers.RepeatedScalarFieldContainer[str]
     isolation: int
@@ -147,7 +148,8 @@ class SandboxCapabilities(_message.Message):
     writable_paths: bool
     read_only_upload: bool
     verify_root: str
-    def __init__(self, os_families: _Optional[_Iterable[str]] = ..., arches: _Optional[_Iterable[str]] = ..., isolation: _Optional[int] = ..., net_modes: _Optional[_Iterable[str]] = ..., allowlist_kinds: _Optional[_Iterable[str]] = ..., dynamic_network_policy: _Optional[bool] = ..., streaming: _Optional[bool] = ..., stdin: _Optional[bool] = ..., snapshot: _Optional[str] = ..., snapshot_fanout: _Optional[bool] = ..., pause_resume: _Optional[bool] = ..., gui: _Optional[str] = ..., gpu: _Optional[bool] = ..., port_expose: _Optional[bool] = ..., host_mounts: _Optional[bool] = ..., enforces_limits: _Optional[_Iterable[str]] = ..., max_concurrency: _Optional[int] = ..., max_lifetime_s: _Optional[int] = ..., max_resources: _Optional[_Union[Resources, _Mapping]] = ..., typical_start_s: _Optional[float] = ..., reset_cost_s: _Optional[float] = ..., writable_paths: _Optional[bool] = ..., read_only_upload: _Optional[bool] = ..., verify_root: _Optional[str] = ...) -> None: ...
+    template_kinds: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, os_families: _Optional[_Iterable[str]] = ..., arches: _Optional[_Iterable[str]] = ..., isolation: _Optional[int] = ..., net_modes: _Optional[_Iterable[str]] = ..., allowlist_kinds: _Optional[_Iterable[str]] = ..., dynamic_network_policy: _Optional[bool] = ..., streaming: _Optional[bool] = ..., stdin: _Optional[bool] = ..., snapshot: _Optional[str] = ..., snapshot_fanout: _Optional[bool] = ..., pause_resume: _Optional[bool] = ..., gui: _Optional[str] = ..., gpu: _Optional[bool] = ..., port_expose: _Optional[bool] = ..., host_mounts: _Optional[bool] = ..., enforces_limits: _Optional[_Iterable[str]] = ..., max_concurrency: _Optional[int] = ..., max_lifetime_s: _Optional[int] = ..., max_resources: _Optional[_Union[Resources, _Mapping]] = ..., typical_start_s: _Optional[float] = ..., reset_cost_s: _Optional[float] = ..., writable_paths: _Optional[bool] = ..., read_only_upload: _Optional[bool] = ..., verify_root: _Optional[str] = ..., template_kinds: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class InvariantEntry(_message.Message):
     __slots__ = ("how", "probe", "waived", "reason", "compensating", "approved_by", "expires")
@@ -582,3 +584,44 @@ class ReclaimedReport(_message.Message):
     host_id: str
     reclaimed: _containers.RepeatedCompositeFieldContainer[ReclaimedSandbox]
     def __init__(self, host_id: _Optional[str] = ..., reclaimed: _Optional[_Iterable[_Union[ReclaimedSandbox, _Mapping]]] = ...) -> None: ...
+
+class TunnelHello(_message.Message):
+    __slots__ = ("host_id",)
+    HOST_ID_FIELD_NUMBER: _ClassVar[int]
+    host_id: str
+    def __init__(self, host_id: _Optional[str] = ...) -> None: ...
+
+class TunnelError(_message.Message):
+    __slots__ = ("name", "message")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    message: str
+    def __init__(self, name: _Optional[str] = ..., message: _Optional[str] = ...) -> None: ...
+
+class TunnelFrame(_message.Message):
+    __slots__ = ("request_id", "method", "payload", "end", "cancel", "error", "hello", "metadata")
+    class MetadataEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    METHOD_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    CANCEL_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    HELLO_FIELD_NUMBER: _ClassVar[int]
+    METADATA_FIELD_NUMBER: _ClassVar[int]
+    request_id: str
+    method: str
+    payload: bytes
+    end: bool
+    cancel: bool
+    error: TunnelError
+    hello: TunnelHello
+    metadata: _containers.ScalarMap[str, str]
+    def __init__(self, request_id: _Optional[str] = ..., method: _Optional[str] = ..., payload: _Optional[bytes] = ..., end: _Optional[bool] = ..., cancel: _Optional[bool] = ..., error: _Optional[_Union[TunnelError, _Mapping]] = ..., hello: _Optional[_Union[TunnelHello, _Mapping]] = ..., metadata: _Optional[_Mapping[str, str]] = ...) -> None: ...

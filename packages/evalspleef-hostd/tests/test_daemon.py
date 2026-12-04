@@ -58,6 +58,7 @@ async def test_ttl_guard_reclaims_while_disconnected_and_reports_after_reconnect
     await stack.gateway.start(
         "127.0.0.1", registration_port=registration_port, gateway_port=gateway_port
     )
+    await stack.wait_connected()
     assert await stack.daemon.heartbeat_once() is True
     assert stack.daemon.pending_reclaimed == []
     record = stack.registry.get("host-1")
@@ -95,7 +96,7 @@ async def test_certificate_rotation_swaps_credentials_and_keeps_serving(
     stacks: Stacks, spec: SpecMaker
 ) -> None:
     clock = FakeClock(start=time.time())
-    stack, _ = await stacks.start(daemon_clock=clock)
+    stack, _ = await stacks.start(daemon_clock=clock, transport="listen")
     daemon = stack.daemon
     before = daemon._credentials
     assert before is not None

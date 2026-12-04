@@ -35,7 +35,8 @@ ENV PATH="/opt/venv/bin:$PATH" \
 USER spleef
 WORKDIR /home/spleef
 
-EXPOSE 50051 50052
+# No EXPOSE: hostd dials out to hostd-gateway (transport dial-out) and listens on nothing.
+# A host configured with `transport: listen` publishes its Hostd port explicitly.
 
 HEALTHCHECK --interval=20s --timeout=3s --start-period=5s --retries=3 \
     CMD python3 -c "import evalspleef.hostd" || exit 1

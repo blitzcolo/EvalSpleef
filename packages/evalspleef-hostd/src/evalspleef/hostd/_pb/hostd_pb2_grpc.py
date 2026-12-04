@@ -125,6 +125,11 @@ class HostdStub:
                 request_serializer=hostd__pb2.ModeRequest.SerializeToString,
                 response_deserializer=hostd__pb2.HostMode.FromString,
                 _registered_method=True)
+        self.Environment = channel.unary_unary(
+                '/evalspleef.hostd.v1.Hostd/Environment',
+                request_serializer=hostd__pb2.ProviderRef.SerializeToString,
+                response_deserializer=hostd__pb2.JsonDocument.FromString,
+                _registered_method=True)
 
 
 class HostdServicer:
@@ -238,6 +243,12 @@ class HostdServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Environment(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_HostdServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -330,6 +341,11 @@ def add_HostdServicer_to_server(servicer, server):
                     servicer.SetMaintenance,
                     request_deserializer=hostd__pb2.ModeRequest.FromString,
                     response_serializer=hostd__pb2.HostMode.SerializeToString,
+            ),
+            'Environment': grpc.unary_unary_rpc_method_handler(
+                    servicer.Environment,
+                    request_deserializer=hostd__pb2.ProviderRef.FromString,
+                    response_serializer=hostd__pb2.JsonDocument.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -828,6 +844,33 @@ class Hostd:
             metadata,
             _registered_method=True)
 
+    @staticmethod
+    def Environment(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/evalspleef.hostd.v1.Hostd/Environment',
+            hostd__pb2.ProviderRef.SerializeToString,
+            hostd__pb2.JsonDocument.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
 
 class HostRegistrationStub:
     """Missing associated documentation comment in .proto file."""
@@ -925,6 +968,11 @@ class HostGatewayStub:
                 request_serializer=hostd__pb2.ReclaimedReport.SerializeToString,
                 response_deserializer=hostd__pb2.Empty.FromString,
                 _registered_method=True)
+        self.Tunnel = channel.stream_stream(
+                '/evalspleef.hostd.v1.HostGateway/Tunnel',
+                request_serializer=hostd__pb2.TunnelFrame.SerializeToString,
+                response_deserializer=hostd__pb2.TunnelFrame.FromString,
+                _registered_method=True)
 
 
 class HostGatewayServicer:
@@ -948,6 +996,18 @@ class HostGatewayServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Tunnel(self, request_iterator, context):
+        """After registration this is the only long-lived connection. The daemon opens it with a hello
+        naming its host id (it must match its certificate) and the gateway answers with the same
+        hello once it accepts the stream. Both peers then route concurrent unary and streaming calls
+        by request_id; a method is present on requests and absent on responses. Upload opens with
+        an empty "Upload" frame, sends one "UploadPart" frame per UploadMessage and an empty
+        "UploadPart" end frame.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_HostGatewayServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -965,6 +1025,11 @@ def add_HostGatewayServicer_to_server(servicer, server):
                     servicer.ReportReclaimed,
                     request_deserializer=hostd__pb2.ReclaimedReport.FromString,
                     response_serializer=hostd__pb2.Empty.SerializeToString,
+            ),
+            'Tunnel': grpc.stream_stream_rpc_method_handler(
+                    servicer.Tunnel,
+                    request_deserializer=hostd__pb2.TunnelFrame.FromString,
+                    response_serializer=hostd__pb2.TunnelFrame.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -1048,6 +1113,33 @@ class HostGateway:
             '/evalspleef.hostd.v1.HostGateway/ReportReclaimed',
             hostd__pb2.ReclaimedReport.SerializeToString,
             hostd__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Tunnel(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_stream(
+            request_iterator,
+            target,
+            '/evalspleef.hostd.v1.HostGateway/Tunnel',
+            hostd__pb2.TunnelFrame.SerializeToString,
+            hostd__pb2.TunnelFrame.FromString,
             options,
             channel_credentials,
             insecure,

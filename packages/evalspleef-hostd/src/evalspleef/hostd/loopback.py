@@ -1,7 +1,9 @@
 """A complete control plane and daemon on loopback, for tests and conformance targets.
 
 ``LoopbackHostd`` wires a CA, a registry, hostd-gateway, a daemon registered with a one-time token
-and a RemoteProvider holding the control-plane certificate, all over real mTLS gRPC sockets.
+and RemoteProviders, all over real mTLS gRPC sockets. With the default ``dial-out`` transport the
+daemon keeps its tunnel to the gateway and opens no listener; with ``listen`` it serves Hostd on
+a loopback port and the RemoteProviders dial it with the control-plane certificate.
 ``ThreadedLoopbackHostd`` runs the same stack on a private event-loop thread for callers (the
 conformance plugin) that drive every case from a fresh loop.
 """
@@ -18,7 +20,8 @@ from typing import Any, TypeVar
 from evalspleef.spi.sandbox import SandboxProvider
 
 from .clock import Clock
-from .daemon import ControlLink, HostDaemon, NoSecrets
+from .daemon import ControlLink, HostDaemon, NoSecrets, Transport
+from .dialout import Backoff
 from .gateway import HostGateway
 from .hosts import HostRegistry
 from .remote import RemoteProvider
@@ -27,6 +30,9 @@ from .security import CertificateAuthority, ClientCredentials, RegistrationToken
 T = TypeVar("T")
 
 LOOPBACK = "127.0.0.1"
+TEST_BACKOFF = Backoff(initial_s=0.05, max_s=1.0)
+"""Reconnects within a second on loopback, so reconnection tests stay short."""
+CONNECT_TIMEOUT_S = 30.0
 
 
 def free_port() -> int:
@@ -46,7 +52,7 @@ class LoopbackHostd:
         gateway: HostGateway,
         daemon: HostDaemon,
         control: ClientCredentials,
-        service_port: int,
+        service_port: int | None,
     ) -> None:
         self.ca = ca
         self.registry = registry
@@ -55,7 +61,25 @@ class LoopbackHostd:
         self.daemon = daemon
         self.control = control
         self.service_port = service_port
+        """The daemon's Hostd port with the listen transport; ``None`` when it dials out."""
         self._remotes: list[RemoteProvider] = []
+
+    @property
+    def transport(self) -> Transport:
+        return "listen" if self.service_port is not None else "dial-out"
+
+    async def wait_connected(self) -> None:
+        """Return once the control plane can reach the daemon (dial-out: its tunnel is up)."""
+        if self.service_port is None:
+            assert self.daemon.tunnel is not None  # a dial-out stack always has one
+            # Both ends: the gateway attaches before the daemon reads its acceptance.
+            await asyncio.wait_for(
+                asyncio.gather(
+                    self.gateway.tunnels.wait_connected(self.daemon.host_id),
+                    self.daemon.tunnel.wait_connected(),
+                ),
+                CONNECT_TIMEOUT_S,
+            )
 
     @classmethod
     async def start(
@@ -67,6 +91,7 @@ class LoopbackHostd:
         max_concurrency: Mapping[str, int] | None = None,
         daemon_clock: Clock | None = None,
         registry_clock: Clock | None = None,
+        transport: Transport = "dial-out",
     ) -> LoopbackHostd:
         ca = CertificateAuthority.create()
         registry = HostRegistry(registry_clock)
@@ -81,16 +106,22 @@ class LoopbackHostd:
                 adapter=adapter,
                 max_concurrency=(max_concurrency or {}).get(name),
             )
-        port = free_port()
-        address = f"{LOOPBACK}:{port}"
         link = ControlLink(
             registration_address=f"{LOOPBACK}:{gateway.registration_port}",
             gateway_address=f"{LOOPBACK}:{gateway.gateway_port}",
             ca_pem=ca.cert_pem,
         )
-        credentials = await daemon.register(link, tokens.issue(host_id), listen_address=address)
-        await daemon.serve(address, credentials)
-        return cls(
+        token = tokens.issue(host_id)
+        port: int | None = None
+        if transport == "listen":
+            port = free_port()
+            address = f"{LOOPBACK}:{port}"
+            credentials = await daemon.register(link, token, listen_address=address)
+            await daemon.serve(address, credentials)
+        else:
+            await daemon.register(link, token, service_names=())
+            daemon.dial_out(TEST_BACKOFF)
+        stack = cls(
             ca=ca,
             registry=registry,
             tokens=tokens,
@@ -99,6 +130,8 @@ class LoopbackHostd:
             control=gateway.control_credentials(),
             service_port=port,
         )
+        await stack.wait_connected()
+        return stack
 
     def remote(
         self,
@@ -108,14 +141,23 @@ class LoopbackHostd:
         use_registry: bool = False,
         **config: Any,
     ) -> RemoteProvider:
-        remote = RemoteProvider(
-            f"remote-{provider}",
-            {"address": f"{LOOPBACK}:{self.service_port}", "provider": provider, **config},
-            NoSecrets(),
-            credentials=credentials or self.control,
-            registry=self.registry if use_registry else None,
-            host_id=self.daemon.host_id if use_registry else None,
-        )
+        if self.service_port is None:
+            remote = RemoteProvider(
+                f"remote-{provider}",
+                {"host_id": self.daemon.host_id, "provider": provider, **config},
+                NoSecrets(),
+                registry=self.registry if use_registry else None,
+                tunnels=self.gateway.tunnels,
+            )
+        else:
+            remote = RemoteProvider(
+                f"remote-{provider}",
+                {"address": f"{LOOPBACK}:{self.service_port}", "provider": provider, **config},
+                NoSecrets(),
+                credentials=credentials or self.control,
+                registry=self.registry if use_registry else None,
+                host_id=self.daemon.host_id if use_registry else None,
+            )
         self._remotes.append(remote)
         return remote
 

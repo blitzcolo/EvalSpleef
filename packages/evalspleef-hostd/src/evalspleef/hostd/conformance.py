@@ -1,5 +1,8 @@
 """Conformance targets: the RemoteProvider against real loopback mTLS gRPC.
 
+Both targets use the default dial-out transport: the daemon keeps its tunnel to hostd-gateway and
+every SPI call travels down it.
+
 ``remote-mock``: a daemon in front of the mock sandbox. Everything but the sandbox vendor is
 real (TLS handshakes, registration, chunked transfers, error mapping), so the target is marked
 ``fake`` only because the sandbox behind the daemon is a double.
@@ -101,7 +104,7 @@ def _remote_mock_target() -> ConformanceTarget:
             "fail_create": fail_create,
             "expire_lifetime": expire_lifetime,
         },
-        notes="hostd daemon in front of the mock sandbox over loopback mTLS gRPC; "
+        notes="hostd daemon in front of the mock sandbox, dialing out over a loopback mTLS tunnel; "
         "the sandbox vendor is a double, the transport and security are real",
         cleanup=cleanup,
     )
@@ -210,7 +213,8 @@ def _remote_docker_target() -> ConformanceTarget | None:
         fake=False,
         spec_factory=inner.spec_factory,
         injectors=inner.injectors,
-        notes="hostd daemon on loopback in front of the docker adapter and a local Docker daemon",
+        notes="hostd daemon on loopback, dialing out over an mTLS tunnel, in front of the docker "
+        "adapter and a local Docker daemon",
         cleanup=cleanup,
         observer_hosts=inner.observer_hosts,
         reachable_from_sandbox=getattr(inner, "reachable_from_sandbox", None),

@@ -1,7 +1,9 @@
 """RemoteProvider: the SPI on the control-plane side, forwarded to a hostd over mTLS gRPC.
 
-Calls run on a private I/O thread with its own event loop, so one provider object works from any
-caller loop (and from synchronous code, which ``capabilities()`` and ``isolation_profile()``
+Two transports. ``dial-out`` (config ``host_id``): calls travel down the tunnel the daemon keeps
+to this process's hostd-gateway, and run on the gateway's event loop. ``listen`` (config
+``address``): the provider dials the daemon's Hostd port, and calls run on a private I/O thread
+with its own event loop. Either way one provider object works from any caller loop (and from synchronous code, which ``capabilities()`` and ``isolation_profile()``
 need because the SPI declares them synchronous). Output callbacks are marshalled back onto the
 caller's loop in order, before ``exec`` returns.
 """
@@ -20,6 +22,7 @@ from typing import Any, TypeVar, cast
 
 import grpc
 
+from evalspleef.spi.environment import ExecutionEnvironment
 from evalspleef.spi.errors import (
     SandboxCreateError,
     SandboxLost,
@@ -41,9 +44,12 @@ from evalspleef.spi.secrets import SecretResolver
 from . import codec, tracing, transfer
 from ._pb import hostd_pb2 as pb
 from .hosts import HostRegistry
+from .hub import DEFAULT_HUB, TunnelHub, published_hub
 from .rpcerrors import translate
 from .security import ClientCredentials
 from .stubs import hostd_stub
+from .tunnel import TunnelUnavailable
+from .tunnel_stub import TunnelStub
 from .wire import CHANNEL_OPTIONS
 
 T = TypeVar("T")
@@ -277,11 +283,18 @@ class RemoteSandbox(Sandbox):
 class RemoteProvider(SandboxProvider):
     """Forwards every SPI call to one provider hosted by a hostd.
 
-    Config: ``address`` (host:port of the Hostd service), ``provider`` (name of the hosted
-    instance), ``ca_file`` / ``cert_file`` / ``key_file`` (control-plane identity, unless
-    ``credentials`` is passed), optional ``server_name``, ``rpc_timeout_s``, ``create_timeout_s``.
-    With a ``registry`` and ``host_id`` the provider also refuses calls to hosts the registry
-    reports as lost (existing sandboxes: SandboxLost) or not active (new leases).
+    Config: ``provider`` (name of the hosted instance), optional ``rpc_timeout_s``,
+    ``create_timeout_s``, ``transfer_timeout_s``, and one transport:
+
+    * dial-out: ``host_id`` of a daemon that dials this process's hostd-gateway, optional
+      ``gateway`` (the gateway's name, default ``default``; ``tunnels`` passes its hub directly).
+      A host without a live tunnel fails calls at once (SandboxLost on a live sandbox).
+    * listen: ``address`` (host:port of the daemon's Hostd service), ``ca_file`` / ``cert_file``
+      / ``key_file`` (control-plane identity, unless ``credentials`` is passed), optional
+      ``server_name``.
+
+    With a ``registry`` the provider also refuses calls to hosts the registry reports as lost
+    (existing sandboxes: SandboxLost) or not active (new leases).
     """
 
     name = "remote"
@@ -295,17 +308,24 @@ class RemoteProvider(SandboxProvider):
         credentials: ClientCredentials | None = None,
         registry: HostRegistry | None = None,
         host_id: str | None = None,
+        tunnels: TunnelHub | None = None,
     ) -> None:
         super().__init__(instance, config, secrets)
-        self._address = str(config["address"])
         self.target = str(config["provider"])
+        address = config.get("address")
+        self._address = None if address is None else str(address)
+        self._host_id = host_id or config.get("host_id")
+        if self._address is None and self._host_id is None:
+            raise ValueError(f"remote provider {instance!r} needs a host_id or an address")
+        self._tunnels = tunnels
+        self._gateway_name = str(config.get("gateway", DEFAULT_HUB))
         self._server_name = config.get("server_name")
         self.rpc_timeout_s = float(config.get("rpc_timeout_s", DEFAULT_RPC_TIMEOUT_S))
         self.create_timeout_s = float(config.get("create_timeout_s", DEFAULT_CREATE_TIMEOUT_S))
         self.transfer_timeout_s = float(
             config.get("transfer_timeout_s", DEFAULT_TRANSFER_TIMEOUT_S)
         )
-        if credentials is None:
+        if credentials is None and self._address is not None:
             credentials = ClientCredentials(
                 ca_pem=Path(config["ca_file"]).read_bytes(),
                 cert_pem=Path(config["cert_file"]).read_bytes(),
@@ -313,7 +333,6 @@ class RemoteProvider(SandboxProvider):
             )
         self._credentials = credentials
         self._registry = registry
-        self._host_id = host_id
         self._io = _IoLoop()
         self._channel: grpc.aio.Channel | None = None
         self._stub: Any = None
@@ -322,8 +341,15 @@ class RemoteProvider(SandboxProvider):
 
     # -- plumbing ------------------------------------------------------------------------------
 
+    def _hub(self) -> TunnelHub:
+        return self._tunnels or published_hub(self._gateway_name)
+
     def _stub_for_io_loop(self) -> Any:
-        if self._stub is None:
+        if self._stub is None and self._address is None:
+            host_id = str(self._host_id)
+            self._stub = TunnelStub(lambda: self._hub().session(host_id))
+        elif self._stub is None:
+            assert self._credentials is not None  # loaded in __init__ for the listen transport
             options: list[tuple[str, Any]] = list(CHANNEL_OPTIONS)
             if self._server_name is not None:
                 options.append(("grpc.ssl_target_name_override", str(self._server_name)))
@@ -353,8 +379,23 @@ class RemoteProvider(SandboxProvider):
                 return await operation(stub)
             except grpc.aio.AioRpcError as exc:
                 raise translate(exc, fallback=fallback) from exc
+            except TunnelUnavailable as exc:
+                raise fallback(f"host connection failed: {exc}") from exc
 
         return run()
+
+    def _submit(
+        self, operation: Callable[[Any], Awaitable[T]], fallback: type[SpleefError]
+    ) -> concurrent.futures.Future[T]:
+        """Schedule the call on the loop that owns its transport."""
+        coroutine = self._invocation(operation, fallback)
+        if self._address is not None:
+            return self._io.submit(coroutine)
+        try:
+            return self._hub().submit(coroutine)
+        except TunnelUnavailable as exc:
+            coroutine.close()
+            raise fallback(f"host connection failed: {exc}") from exc
 
     async def call(
         self,
@@ -370,15 +411,14 @@ class RemoteProvider(SandboxProvider):
         that create one (an inactive host refuses them).
         """
         self._gate(bound=not lease)
-        return await asyncio.wrap_future(self._io.submit(self._invocation(operation, fallback)))
+        return await asyncio.wrap_future(self._submit(operation, fallback))
 
     def _call_sync(self, operation: Callable[[Any], Awaitable[T]]) -> T:
         self._gate(bound=True)
-        future = self._io.submit(self._invocation(operation, SandboxLost))
-        return future.result(timeout=self.rpc_timeout_s + 5)
+        return self._submit(operation, SandboxLost).result(timeout=self.rpc_timeout_s + 5)
 
     async def aclose(self) -> None:
-        """Close the channel and stop the I/O thread."""
+        """Close the channel and stop the I/O thread (listen transport; dial-out owns neither)."""
         if self._channel is not None:
             channel = self._channel
             self._channel = self._stub = None
@@ -424,6 +464,16 @@ class RemoteProvider(SandboxProvider):
         self._capabilities = codec.capabilities_from_pb(caps)
         self._profile = codec.profile_from_pb(profile)
         return cast(dict[str, Any], codec.from_json(report.json))
+
+    async def environment(self) -> ExecutionEnvironment:
+        """The hosted provider's report: the hostd machine, its runtime and guest."""
+        ref = pb.ProviderRef(provider=self.target)
+        document = await self.call(
+            lambda stub: stub.Environment(ref, timeout=self.rpc_timeout_s),
+            fallback=SandboxLost,
+            bound=True,
+        )
+        return codec.environment_from_pb(document)
 
     async def create(self, spec: SandboxSpec) -> Sandbox:
         request = pb.CreateRequest(provider=self.target, spec=codec.spec_to_pb(spec))

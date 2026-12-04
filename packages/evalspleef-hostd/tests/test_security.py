@@ -37,14 +37,14 @@ async def _raw_capabilities(
 
 
 async def test_client_without_a_certificate_is_rejected(stacks: Stacks) -> None:
-    stack, _ = await stacks.start()
+    stack, _ = await stacks.start(transport="listen")
     anonymous = grpc.ssl_channel_credentials(root_certificates=stack.ca.cert_pem)
     error = await _raw_capabilities(f"127.0.0.1:{stack.service_port}", anonymous)
     assert error.code() == grpc.StatusCode.UNAVAILABLE
 
 
 async def test_client_certificate_from_another_ca_is_rejected(stacks: Stacks) -> None:
-    stack, _ = await stacks.start()
+    stack, _ = await stacks.start(transport="listen")
     foreign = CertificateAuthority.create("foreign").issue_credentials("control-plane")
     credentials = grpc.ssl_channel_credentials(
         root_certificates=stack.ca.cert_pem,
@@ -56,7 +56,7 @@ async def test_client_certificate_from_another_ca_is_rejected(stacks: Stacks) ->
 
 
 async def test_expired_client_certificate_is_rejected(stacks: Stacks) -> None:
-    stack, _ = await stacks.start()
+    stack, _ = await stacks.start(transport="listen")
     expired = stack.ca.issue_credentials(
         "control-plane", issued_at=time.time() - 40 * 86400, lifetime_s=CERT_LIFETIME_S
     )
@@ -70,7 +70,7 @@ async def test_expired_client_certificate_is_rejected(stacks: Stacks) -> None:
 async def test_valid_certificate_of_another_identity_is_refused(
     stacks: Stacks, spec: SpecMaker
 ) -> None:
-    stack, mock = await stacks.start()
+    stack, mock = await stacks.start(transport="listen")
     host_certificate = stack.ca.issue_credentials("some-other-host")
     error = await _raw_capabilities(
         f"127.0.0.1:{stack.service_port}", host_certificate.channel_credentials()
