@@ -232,7 +232,9 @@ def test_full_batch_on_local_docker(e2e: Any) -> None:
         assert entry["cost_basis"] == "assumed"
         assert len(entry["trials"]) == EPOCHS
     probes = json.loads((release / "probes.json").read_text(encoding="utf-8"))
-    assert len(probes) == 2 and all(p["total"] > 0 for p in probes.values())
+    # Both models under test and the judge: freeze records every judge's probe (5370b77).
+    assert len(probes) == 3 and all(p["total"] > 0 for p in probes.values())
+    assert any(endpoint.startswith("ep_fake-judge_") for endpoint in probes)
     manifest = json.loads((release / "versions.json").read_text(encoding="utf-8"))
     assert len(manifest["trials"]) == TRIALS and manifest["freeze"]["batch_id"] == BATCH_ID
     frozen_engine = manifest["provider_environments"]["local-docker"]
@@ -248,7 +250,7 @@ def test_full_batch_on_local_docker(e2e: Any) -> None:
     (REPORTS / "perf.json").write_text(json.dumps(perf, indent=2, sort_keys=True), encoding="utf-8")
     assert "## Inference performance" in (release / "leaderboard.md").read_text(encoding="utf-8")
     perf_endpoints = perf["endpoints"]
-    assert len(perf_endpoints) == 2
+    assert len(perf_endpoints) == 3  # the frozen endpoints, the judge included
     (ref_endpoint,) = [name for name in perf_endpoints if REF_MODEL in name]
     bench = perf_endpoints[ref_endpoint]["benchmark"]
     assert bench is not None
