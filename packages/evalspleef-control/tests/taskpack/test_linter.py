@@ -158,9 +158,21 @@ def test_broken_task_yaml_is_reported(pack_factory: Callable[[str], Path]) -> No
     assert not report.ok
 
 
-def test_repo_has_ten_real_packs() -> None:
-    packs = sorted(p for p in TASKS_DIR.iterdir() if p.is_dir())
-    assert len(packs) == 10
+def test_repo_keeps_the_original_ten_packs() -> None:
+    packs = {p.name for p in TASKS_DIR.iterdir() if p.is_dir()}
+    original = {
+        "backend-001",
+        "data-001",
+        "debug-001",
+        "harmony-001",
+        "logic-001",
+        "logic-002",
+        "macos-001",
+        "video-001",
+        "vulkan-001",
+        "web-001",
+    }
+    assert original <= packs
 
 
 @pytest.mark.parametrize(
