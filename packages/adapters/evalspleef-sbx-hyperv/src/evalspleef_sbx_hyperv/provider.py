@@ -46,6 +46,7 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    TemplateKind,
     unenforceable_paths,
 )
 from evalspleef.spi.secrets import SecretResolver
@@ -57,6 +58,7 @@ from .sandbox import HyperVSandbox
 _NAME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]")
 _SNAPSHOT_ID_RE = re.compile(r"[A-Za-z0-9_.@-]+")
 _ZERO_DIGEST = "sha256:" + "0" * 64
+_TEMPLATE_KINDS: frozenset[TemplateKind] = frozenset({"vhdx"})
 _USABLE_NET_MODES = frozenset(
     {NetMode.OFF, NetMode.FULL, NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR}
 )
@@ -141,6 +143,7 @@ class HyperVProvider(SandboxProvider):
             max_resources=None,
             typical_start_s=120.0,
             reset_cost_s=120.0,
+            template_kinds=_TEMPLATE_KINDS,
         )
 
     def isolation_profile(self) -> IsolationProfile:
@@ -675,9 +678,9 @@ class HyperVProvider(SandboxProvider):
             )
         if spec.arch not in caps.arches:
             raise CapabilityNotSupported(f"hyperv on x86_64 cannot run arch {spec.arch.value!r}")
-        if spec.template.kind != "vhdx":
+        if spec.template.kind not in caps.template_kinds:
             raise CapabilityNotSupported(
-                f"hyperv needs a vhdx template, got {spec.template.kind!r}"
+                f"hyperv boots {sorted(caps.template_kinds)} templates, got {spec.template.kind!r}"
             )
         if spec.resources.gpus > 0:
             raise CapabilityNotSupported("hyperv GPU-P passthrough is not supported")

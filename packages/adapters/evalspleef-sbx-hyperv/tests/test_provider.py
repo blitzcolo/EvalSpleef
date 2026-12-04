@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from evalspleef_sbx_hyperv._fake_host_shell import FakeHostShell
@@ -27,7 +27,7 @@ from evalspleef.spi.errors import (
     SandboxLost,
     SpleefError,
 )
-from evalspleef.spi.sandbox import Resources, Sandbox, SandboxSpec, TemplateRef
+from evalspleef.spi.sandbox import Resources, Sandbox, SandboxSpec, TemplateKind, TemplateRef
 
 SpecFactory = Callable[..., SandboxSpec]
 ProviderFactory = Callable[..., HyperVProvider]
@@ -241,6 +241,19 @@ async def test_create_rejects_gpu_and_non_vhdx_template(
         await provider.create(
             replace(spec, template=TemplateRef(kind="oci", ref="x", digest=GOLDEN_DIGEST))
         )
+    assert fake_shell.commands == []
+
+
+async def test_declares_the_template_kind_it_boots(
+    provider: HyperVProvider, spec_factory: SpecFactory, fake_shell: FakeHostShell
+) -> None:
+    # The control plane hands an instance the template built for its declared kind.
+    spec = spec_factory("kinds")
+    declared = provider.capabilities().template_kinds
+    assert spec.template.kind in declared
+    for kind in sorted(set(get_args(TemplateKind)) - declared):
+        with pytest.raises(CapabilityNotSupported, match="templates, got"):
+            await provider.create(replace(spec, template=replace(spec.template, kind=kind)))
     assert fake_shell.commands == []
 
 
