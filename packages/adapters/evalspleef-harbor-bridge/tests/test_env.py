@@ -233,7 +233,8 @@ def test_the_digest_comes_from_the_config_the_reference_or_the_registry(tmp_path
     other = "sha256:" + "e" * 64
     assert resolve_digest("img:1", DIGEST, None) == DIGEST
     assert resolve_digest(f"img@{other}", None, None) == other
-    registry = {"logic-001": {"tag": "llm-eval/logic-001:local", "image_id": other}}
+    build = {"kind": "oci", "ref": "llm-eval/logic-001:local", "digest": other}
+    registry = {"environments": {"logic-001": {"baseline": "docker", "builds": {"docker": build}}}}
     assert resolve_digest("llm-eval/logic-001:local", None, registry) == other
     for image, explicit in (("img:1", None), ("img:1", "sha256:short")):
         with pytest.raises(TemplateNotPinned):

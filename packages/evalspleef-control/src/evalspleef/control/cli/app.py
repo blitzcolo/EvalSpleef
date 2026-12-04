@@ -118,8 +118,10 @@ app.add_typer(presets_app, name="presets")
 # their own modules; they never import this one (shared plumbing is in ._shared).
 from .batch_checks import register_batch_checks  # noqa: E402
 from .judges import judges_app  # noqa: E402
+from .templates import templates_app  # noqa: E402
 
 app.add_typer(judges_app, name="judges")
+app.add_typer(templates_app, name="templates")
 register_batch_checks(batch_app)
 
 

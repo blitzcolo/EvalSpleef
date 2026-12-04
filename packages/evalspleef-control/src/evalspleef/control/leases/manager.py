@@ -311,7 +311,8 @@ class LeaseManager:
                 "provider": request.instance,
                 "host_id": request.host_id,
                 "sandbox_id": sandbox.id,
-                "template_digest": request.template.digest,
+                # The template the carrier booted, which may be its own build of the plan's.
+                "template_digest": spec.template.digest,
                 "ttl_s": leased.ttl_s,
                 "guest": leased.guest,
             }

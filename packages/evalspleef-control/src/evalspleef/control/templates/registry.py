@@ -17,6 +17,7 @@ __all__ = [
     "STATUS_PENDING",
     "STATUS_READY",
     "STATUS_REJECTED",
+    "Fingerprint",
     "FingerprintComparison",
     "ProviderFingerprintDiff",
     "TemplateBuild",
@@ -86,24 +87,42 @@ class FingerprintComparison:
         return not self.missing and all(diff.ok for diff in self.diffs)
 
 
-def _components(fingerprint: str) -> dict[str, Any]:
+#: A fingerprint as measured (a JSON object) or as stored by an older build (a string).
+Fingerprint = str | Mapping[str, Any]
+
+
+def _flatten(document: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
+    """Nested objects become dotted field names, so a diff names ``toolchains.python``."""
+    fields: dict[str, Any] = {}
+    for key, value in document.items():
+        name = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            fields.update(_flatten(value, f"{name}."))
+        else:
+            fields[name] = value
+    return fields
+
+
+def _components(fingerprint: Fingerprint) -> dict[str, Any]:
     """Split a fingerprint into named components.
 
-    A fingerprint that is a JSON object (package-list hash, toolchain versions,
-    users and permissions, PATH) compares per component; anything else is one
-    opaque component.
+    A fingerprint that is an object, or a string holding a JSON object (package-list
+    hash, toolchain versions, users and permissions, PATH), compares per field;
+    anything else is one opaque component.
     """
+    if isinstance(fingerprint, Mapping):
+        return _flatten(fingerprint)
     try:
         document = json.loads(fingerprint)
     except ValueError:
         return {WHOLE_FINGERPRINT: fingerprint}
     if isinstance(document, dict):
-        return {str(key): value for key, value in document.items()}
+        return _flatten(document)
     return {WHOLE_FINGERPRINT: fingerprint}
 
 
 def compare_fingerprints(
-    fingerprints: Mapping[str, str],
+    fingerprints: Mapping[str, Fingerprint],
     *,
     baseline: str = BASELINE_KEY,
     allowed_diffs: Mapping[str, Collection[str]] | None = None,

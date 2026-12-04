@@ -1,9 +1,10 @@
-"""The CLI maps a plan's OCI template to the built template a provider instance boots."""
+"""The CLI maps a plan's baseline template to the build a provider instance boots."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,7 +13,9 @@ from evalspleef.control.cli.errors import UsageError
 from evalspleef.spi.sandbox import TemplateRef
 
 DIGEST = "sha256:" + "ab" * 32
+OTHER_DIGEST = "sha256:" + "cd" * 32
 OCI = TemplateRef(kind="oci", ref="llm-eval/logic-001:local", digest=DIGEST)
+FINGERPRINT = {"packages_hash": "abc", "toolchains": {"python": "Python 3.12.16"}}
 PROVIDERS_YAML = """\
 model_accounts: {}
 sandbox_instances:
@@ -26,6 +29,29 @@ routes:
   - when: {os: linux}
     prefer: [mock]
 """
+
+
+def _build(
+    kind: str = "oci", digest: str = OTHER_DIGEST, fingerprint: Any = None
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "ref": "built-template",
+        "digest": digest,
+        "built_at": "2026-12-04T10:00:00+00:00",
+        "fingerprint": FINGERPRINT if fingerprint is None else fingerprint,
+    }
+
+
+def _registry(**builds: Any) -> dict[str, Any]:
+    return {
+        "environments": {
+            "logic-001": {
+                "baseline": "baseline-carrier",
+                "builds": {"baseline-carrier": _build(digest=DIGEST), **builds},
+            }
+        }
+    }
 
 
 def _settings(tmp_path: Path, registry: dict[str, object]) -> Settings:
@@ -46,12 +72,9 @@ def _settings(tmp_path: Path, registry: dict[str, object]) -> Settings:
 
 
 async def test_built_template_has_the_kind_its_instance_declares(tmp_path: Path) -> None:
-    # The entry shape the registry has always had: the kind comes from the carrier,
+    # A vendor template builder's digest-keyed entry: the kind comes from the carrier,
     # the descriptive vendor field is not consulted.
-    registry = {
-        "logic-001": {"tag": OCI.ref, "image_id": DIGEST},
-        "templates": {DIGEST: {"built": {"template_id": "tpl-9", "vendor": "acme"}}},
-    }
+    registry = {"templates": {DIGEST: {"built": {"template_id": "tpl-9", "vendor": "acme"}}}}
     async with AppContext(_settings(tmp_path, registry), environ={}) as ctx:
         assert ctx.carrier_template(OCI, "built") == TemplateRef(
             kind="novita_template", ref="tpl-9", digest=DIGEST
@@ -76,3 +99,43 @@ async def test_a_built_template_for_an_oci_only_instance_is_refused(tmp_path: Pa
     async with AppContext(_settings(tmp_path, registry), environ={}) as ctx:
         with pytest.raises(UsageError, match="names no kind"):
             ctx.carrier_template(OCI, "mock")
+
+
+async def test_an_instance_boots_its_own_build_of_the_environment(tmp_path: Path) -> None:
+    # Two carriers build the same environment from one Dockerfile; each boots its own store.
+    # A build is keyed by the instance name or, for every instance of an adapter, its name.
+    registry = _registry(
+        built=_build(kind="novita_template"), **{"mock-sandbox": _build(kind="oci")}
+    )
+    async with AppContext(_settings(tmp_path, registry), environ={}) as ctx:
+        assert ctx.carrier_template(OCI, "built") == TemplateRef(
+            kind="novita_template", ref="built-template", digest=OTHER_DIGEST
+        )
+        assert ctx.carrier_template(OCI, "mock") == TemplateRef(
+            kind="oci", ref="built-template", digest=OTHER_DIGEST
+        )
+        assert ctx.carrier_template(OCI, "docker-local") == OCI
+
+
+async def test_an_own_build_of_a_kind_the_instance_cannot_boot_is_refused(
+    tmp_path: Path,
+) -> None:
+    registry = _registry(mock=_build(kind="novita_template"))
+    async with AppContext(_settings(tmp_path, registry), environ={}) as ctx:
+        with pytest.raises(UsageError, match="cannot boot there"):
+            ctx.carrier_template(OCI, "mock")
+
+
+async def test_planning_refuses_an_environment_whose_carrier_builds_differ(
+    tmp_path: Path,
+) -> None:
+    # The batch hook: plan, freeze and run all resolve templates through template_for.
+    drifted = dict(FINGERPRINT, toolchains={"python": "Python 3.11.9"})
+    registry = _registry(**{"carrier-b": _build(fingerprint=drifted)})
+    pack = type("Pack", (), {"task_id": "logic-001", "metadata": {}})()
+    async with AppContext(_settings(tmp_path, registry), environ={}) as ctx:
+        with pytest.raises(UsageError, match=r"toolchains\.python"):
+            ctx.template_for(pack)  # type: ignore[arg-type]
+        consistent = _registry(**{"carrier-b": _build()})
+        (tmp_path / "registry.json").write_text(json.dumps(consistent), encoding="utf-8")
+        assert ctx.template_for(pack).digest == DIGEST  # type: ignore[arg-type]

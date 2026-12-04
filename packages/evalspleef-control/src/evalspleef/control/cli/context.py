@@ -108,6 +108,7 @@ from evalspleef.control.store import (
 )
 from evalspleef.control.taskpack import TaskPack, load_task_pack
 from evalspleef.control.telemetry import configure_tracing, flush_tracing
+from evalspleef.control.templates import TemplateCatalog, describe_comparison
 from evalspleef.control.trial import ModelEndpoint, TrialRunner, TrialSetup
 from evalspleef.control.trial.prepare import PREFLIGHT_INVARIANTS
 from evalspleef.core.batch import BatchState
@@ -1089,31 +1090,54 @@ class AppContext:
         return packs
 
     def template_for(self, pack: TaskPack) -> TemplateRef:
-        """The OCI template of one pack from the template registry (digest-pinned)."""
-        image = str(pack.metadata.get("resources", {}).get("image", ""))
-        registry = self._template_registry()
-        entry = registry.get(pack.task_id, {})
-        tag = str(entry.get("tag", ""))
-        digest = str(entry.get("image_id", ""))
-        ref = tag if tag else (f"{image}:local" if image else "")
-        if not ref:
+        """The baseline template of one pack's environment from the registry (digest-pinned).
+
+        A carrier's build is usable only while its fingerprint matches the baseline's
+        (TECH-DESIGN 7.6), so planning, freezing or running a batch over an environment
+        whose builds deviate stops here, naming the fields.
+        """
+        environment = self._template_catalog().environments.get(pack.task_id)
+        if environment is None:
+            image = str(pack.metadata.get("resources", {}).get("image", ""))
+            if not image:
+                raise UsageError(
+                    f"no template registered for {pack.task_id}: build it with "
+                    "'spleef templates build'"
+                )
+            return TemplateRef(kind="oci", ref=f"{image}:local", digest="")
+        problems = describe_comparison(environment.check())
+        if problems:
             raise UsageError(
-                f"no template registered for {pack.task_id}: build it with templates/ "
-                "and record it in the template registry"
+                f"the templates of {pack.task_id} differ across carriers: {'; '.join(problems)}; "
+                f"rebuild them and confirm with 'spleef templates check --env {pack.task_id}'"
             )
-        return TemplateRef(kind="oci", ref=ref, digest=digest)
+        return environment.baseline_build.template
 
     def carrier_template(self, template: TemplateRef, instance: str) -> TemplateRef:
-        """The template ``instance`` boots for an OCI ``template`` (TECH-DESIGN 7.6).
+        """The template ``instance`` boots for the plan's ``template`` (TECH-DESIGN 7.6).
 
-        The Template Builder records the templates it built under the registry's
-        ``templates`` section, keyed by the OCI digest they were built from and the provider
-        instance. A built template has the kind the instance declares in
-        ``SandboxCapabilities.template_kinds`` besides the plan's own; an entry may name it
-        as ``kind``, which must then be one of those. Without an entry the OCI template is
-        returned and the provider decides whether it can boot it.
+        The registry records one build per (environment, carrier), the carrier being the
+        instance name or its adapter name; an instance boots its own build, whose kind must
+        be one it declares in ``SandboxCapabilities.template_kinds``. Builds recorded by a
+        vendor template builder sit in the digest-keyed ``templates`` section, and their
+        kind is the one the instance declares besides the plan's own. Without either the
+        plan's template is returned and the provider decides whether it can boot it.
         """
-        built = self._template_registry().get("templates", {}).get(template.digest, {})
+        catalog = self._template_catalog()
+        environment = catalog.by_baseline_digest(template.digest) if template.digest else None
+        if environment is not None:
+            configured = self.providers_config().sandbox_instances.get(instance)
+            carriers = (instance,) if configured is None else (instance, configured.adapter)
+            own = environment.build_for(*carriers)
+            if own is not None:
+                boots = self.providers.capabilities(instance).template_kinds
+                if own.kind not in boots:
+                    raise UsageError(
+                        f"the {own.kind} template built for {instance} cannot boot there: "
+                        f"the instance boots {sorted(boots)!r}"
+                    )
+                return own.template
+        built = catalog.vendor_templates.get(template.digest, {})
         entry = built.get(instance) if isinstance(built, Mapping) else None
         if not isinstance(entry, Mapping) or not entry.get("template_id"):
             return template
@@ -1132,14 +1156,11 @@ class AppContext:
         kind = cast(TemplateKind, recorded) if recorded is not None else next(iter(declared))
         return TemplateRef(kind=kind, ref=str(entry["template_id"]), digest=template.digest)
 
-    def _template_registry(self) -> Mapping[str, Any]:
+    def _template_catalog(self) -> TemplateCatalog:
         path = self.settings.templates_registry
         if path is None:
             path = self.settings.tasks_dir.parent / "templates" / "registry.json"
-        if not path.is_file():
-            return {}
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        return data
+        return TemplateCatalog.load(path)
 
     def build_task_inputs(self, batch: BatchFileConfig) -> list[TaskPlanInput]:
         tasks: list[TaskPlanInput] = []

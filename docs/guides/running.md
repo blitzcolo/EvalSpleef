@@ -28,11 +28,16 @@ python3 scripts/check_repo.py                        # schemas and hash locks of
 
 ### Environment templates (`templates/`)
 
-Each Linux pack runs in an image built from `templates/<env>/`. Build the ones your batch uses; the build pins each image by digest in `templates/registry.json`:
+Each Linux pack runs in a template built from `templates/<env>/`. Build the ones your batch uses on every carrier that will run them. A build goes through the carrier itself (`docker build`, or `container build` from the same Dockerfile for apple-container), then boots the result and measures `env-fingerprint` inside it: package-list hash, toolchain versions, user and permissions, PATH. It records the build in `templates/registry.json` under (environment, carrier), pinned by digest. The first carrier to build an environment becomes its baseline.
 
 ```bash
-uv run python scripts/build_templates.py --env logic-001 --env data-001 --env debug-001
+uv run spleef templates build --env logic-001 --carrier docker            # an adapter or a providers.yaml instance
+uv run spleef templates build --env logic-001 --carrier apple-container --no-cache
+uv run spleef templates check --env logic-001                             # exit 1 names each differing field
+uv run python scripts/build_templates.py --env logic-001 --env data-001   # several envs, one carrier (docker)
 ```
+
+Each instance boots its own carrier's build: the registry key is the instance name or its adapter name. `batch plan`, `freeze` and `run` refuse an environment whose carrier builds differ from the baseline, because grades from two carriers are comparable only when the agent saw the same toolchain. Pass `--no-cache` when you rebuild for a comparison, so both builds resolve the same package versions. Carriers whose templates are built on their own host (tart macOS images, hyperv golden VHDX, libvirt qcow2, device profiles) refuse the build with `CapabilityNotSupported`.
 
 ### `models.yaml`: the models under test, judges and simulated users
 

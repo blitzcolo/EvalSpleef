@@ -193,11 +193,15 @@ def resolve_digest(image: str, explicit: str | None, registry: Mapping[str, Any]
     _, at, pinned = image.partition("@")
     if at and _PINNED.fullmatch(pinned):
         return pinned
-    for entry in (registry or {}).values():
-        if isinstance(entry, Mapping) and entry.get("tag") == image:
-            recorded = str(entry.get("image_id") or "")
-            if _PINNED.fullmatch(recorded):
-                return recorded
+    # templates/registry.json: environments -> {baseline, builds: {carrier: {ref, digest}}}
+    environments = (registry or {}).get("environments")
+    for environment in environments.values() if isinstance(environments, Mapping) else ():
+        builds = environment.get("builds") if isinstance(environment, Mapping) else None
+        for build in builds.values() if isinstance(builds, Mapping) else ():
+            if isinstance(build, Mapping) and build.get("ref") == image:
+                recorded = str(build.get("digest") or "")
+                if _PINNED.fullmatch(recorded):
+                    return recorded
     raise TemplateNotPinned(
         f"no digest for {image!r}: pin it (@sha256:...), pass digest, or build it into the "
         "template registry",
