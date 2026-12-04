@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from dataclasses import replace
+from typing import get_args
 
 import pytest
 from evalspleef_sbx_libvirt._fake import FakeLibvirtHost
@@ -17,7 +18,7 @@ from evalspleef.spi.errors import (
     SandboxCreateError,
     SandboxLost,
 )
-from evalspleef.spi.sandbox import NetworkPolicy
+from evalspleef.spi.sandbox import NetworkPolicy, TemplateKind
 
 
 def test_capabilities(provider: LibvirtProvider) -> None:
@@ -155,6 +156,18 @@ async def test_guest_agent_fallback_when_ssh_unreachable(
         await sandbox.destroy()
     finally:
         await instance.close()
+
+
+async def test_declares_the_template_kind_it_boots(
+    provider: LibvirtProvider, fake_host: FakeLibvirtHost
+) -> None:
+    # The control plane hands an instance the template built for its declared kind.
+    spec = fake_host.spec_factory("kinds", network=NetMode.OFF, max_lifetime_s=600)
+    declared = provider.capabilities().template_kinds
+    assert spec.template.kind in declared
+    for kind in sorted(set(get_args(TemplateKind)) - declared):
+        with pytest.raises(CapabilityNotSupported, match="templates, got"):
+            await provider.create(replace(spec, template=replace(spec.template, kind=kind)))
 
 
 async def test_validation_rejects_unsupported_specs(

@@ -49,6 +49,7 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    TemplateKind,
     unenforceable_paths,
 )
 from evalspleef.spi.secrets import SecretResolver
@@ -57,6 +58,7 @@ from .isolation import isolation_profile, probe_script
 from .sandbox import LibvirtSandbox
 
 _LABEL_NS = "urn:evalspleef:labels"
+_TEMPLATE_KINDS: frozenset[TemplateKind] = frozenset({"qcow2"})
 _HOST_ARCH = {
     "aarch64": Arch.ARM64,
     "arm64": Arch.ARM64,
@@ -175,6 +177,7 @@ class LibvirtProvider(SandboxProvider):
             max_resources=None,
             typical_start_s=60.0,
             reset_cost_s=5.0,
+            template_kinds=_TEMPLATE_KINDS,
             # A guest's root directory belongs to root and no template creates /verify,
             # so the verifier works inside the sandbox user's workspace.
             verify_root="/workspace/verify",
@@ -421,9 +424,9 @@ class LibvirtProvider(SandboxProvider):
                 f"libvirt cannot run arch {spec.arch.value!r}; configured: "
                 f"{sorted(item.value for item in caps.arches)}"
             )
-        if spec.template.kind != "qcow2":
+        if spec.template.kind not in caps.template_kinds:
             raise CapabilityNotSupported(
-                f"libvirt needs a qcow2 template, got {spec.template.kind!r}"
+                f"libvirt boots {sorted(caps.template_kinds)} templates, got {spec.template.kind!r}"
             )
         if spec.resources.gpus > 0:
             raise CapabilityNotSupported("libvirt provider does not support GPUs")
