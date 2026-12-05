@@ -20,6 +20,7 @@ import pytest
 from envlink_fakes_agent import FakeEnvAgent, Job
 
 from evalspleef.envlink import RelayChannelProvider, RelaySandbox, relay_policy
+from evalspleef.envlink.channel import _service_flags
 from evalspleef.envlink.settings import ChannelSettings
 from evalspleef.spi.caps import Arch, NetMode, OSFamily
 from evalspleef.spi.errors import CapabilityNotSupported, PolicyNotEnforceable
@@ -321,3 +322,39 @@ def test_channel_settings_reject_non_wss_relays(harness: Any) -> None:
                 "agent_binaries": ".",
             }
         )
+
+
+def test_windows_guests_get_windows_paths_and_service_flags() -> None:
+    settings = ChannelSettings.from_mapping(
+        {
+            "relays": ["wss://relay.example:443"],
+            "ca_file": "/tmp/ca.pem",
+            "signing_key_ref": "vault://k",
+            "agent_binaries": ".",
+        }
+    )
+    env = settings.agent_env("env-w", "envlink-run", OSFamily.WINDOWS)
+    assert env["ENVLINK_TOKEN_FILE"] == "C:\\ProgramData\\envlink\\token"
+    assert env["ENVLINK_RUN_AS_PASSWORD_FILE"] == "C:\\ProgramData\\envlink\\run-as.password"
+    flags = _service_flags(env)
+    pairs = dict(zip(flags[::2], flags[1::2], strict=True))
+    assert pairs == {
+        "-name": "envlink-agent",
+        "-relays": "wss://relay.example:443",
+        "-ca": "C:\\ProgramData\\envlink\\ca.pem",
+        "-env-id": "env-w",
+        "-state": "C:\\ProgramData\\envlink\\state",
+        "-token-file": "C:\\ProgramData\\envlink\\token",
+        "-run-as": "envlink-run",
+        "-run-as-password-file": "C:\\ProgramData\\envlink\\run-as.password",
+    }
+    assert "ENVLINK_RUN_AS_PASSWORD_FILE" not in settings.agent_env("env-l", "agent")
+
+
+async def test_guests_without_an_env_agent_are_refused(
+    provider: HookedProvider, harness: Any
+) -> None:
+    channel: RelayChannelProvider = harness.channel
+    spec = replace(make_spec(NetworkPolicy(mode=NetMode.FULL)), os=OSFamily.MACOS)
+    with pytest.raises(CapabilityNotSupported, match="macos"):
+        await channel.create(spec)

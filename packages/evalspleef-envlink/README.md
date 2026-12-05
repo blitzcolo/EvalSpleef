@@ -51,10 +51,14 @@ Without autostart the agent is started detached through the carrier's own exec, 
 `ENVLINK_*` values in that single process's environment only. Commands started by env-agent must
 build their environment from scratch and never inherit them (I8).
 
-The channel targets Linux guests in this round: directory transfers use `tar` and a POSIX shell.
+The channel accepts Linux and Windows guests. On Windows it uploads `env-agent.exe` to
+`windows_agent_dir` (default `C:\ProgramData\envlink`), then runs `env-agent account ensure`
+(the run-as account and its password file) and `env-agent service install` (a LocalSystem
+service, started before the call returns) through the carrier's exec. Directory transfers use
+`tar` and a POSIX shell on Linux, `cmd.exe` and Windows' own `tar.exe` on Windows.
 
 ## Verification
 
 `packages/evalspleef-envlink/tests` runs an in-process relay and env-agent over real TLS
-WebSockets, with injected clocks (no sleeps). Nothing here is verified against the Go relay or a
-real hypervisor yet.
+WebSockets, with injected clocks (no sleeps). Runs against the Go relay and env-agent on real
+Docker, two VPS and a Windows Server 2025 host are recorded in PLAN.md.

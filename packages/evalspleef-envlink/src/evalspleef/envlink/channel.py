@@ -22,7 +22,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from evalspleef.spi.caps import NetMode, OSFamily
@@ -45,9 +45,11 @@ from .sandbox import RelaySandbox
 from .settings import ChannelSettings, relay_policy
 
 TOKEN_MARGIN_S = 300
+SUPPORTED_OS = frozenset({OSFamily.LINUX, OSFamily.WINDOWS})
 # The metadata reserve (16 MiB), the log budget (240 MiB) and the env-agent binary.
 AGENT_DIR_MB = 320
 AGENT_BINARY = "env-agent"
+WINDOWS_SERVICE = "envlink-agent"
 
 
 class RelayChannelProvider(SandboxProvider):
@@ -114,8 +116,7 @@ class RelayChannelProvider(SandboxProvider):
             )
 
     async def create(self, spec: SandboxSpec) -> Sandbox:
-        if spec.os != OSFamily.LINUX:
-            raise CapabilityNotSupported("envlink targets Linux environments in this round")
+        _check_os(spec)
         carrier = await self._carrier.create(self._carrier_spec(spec))
         try:
             return await self._open_channel(carrier)
@@ -130,7 +131,7 @@ class RelayChannelProvider(SandboxProvider):
         writable = spec.writable_paths
         # A read-only root filesystem leaves no place for the agent's binary, credentials and
         # state directory unless the carrier mounts agent_dir for it.
-        uploaded = not settings.autostart and caps.writable_paths
+        uploaded = not settings.autostart and caps.writable_paths and spec.os == OSFamily.LINUX
         if uploaded and all(declared.path != settings.agent_dir for declared in writable):
             writable = (*writable, WritablePath(settings.agent_dir, AGENT_DIR_MB))
         return replace(
@@ -177,35 +178,64 @@ class RelayChannelProvider(SandboxProvider):
     async def _install(self, carrier: Sandbox, env_id: str, token: str) -> None:
         """Upload the credentials and, unless the template autostarts, the agent binary."""
         settings = self._settings
+        spec = carrier.spec
+        windows = spec.os == OSFamily.WINDOWS
         # A root-owned read-only tree keeps the 0600 token readable by env-agent (root) and out of
-        # reach of the agent under test, also on carriers that drop CAP_DAC_OVERRIDE.
-        if not settings.autostart and not self._carrier.capabilities().read_only_upload:
+        # reach of the agent under test, also on carriers that drop CAP_DAC_OVERRIDE. On Windows
+        # `service install` puts a SYSTEM/Administrators-only DACL on the files before the run-as
+        # account exists, so no untrusted process can read them in between.
+        if (
+            not settings.autostart
+            and not windows
+            and not self._carrier.capabilities().read_only_upload
+        ):
             raise PolicyNotEnforceable(
                 "exec_channel=relay bootstraps env-agent only on carriers with read_only_upload; "
                 "otherwise the agent under test could read the envlink token"
             )
         with tempfile.TemporaryDirectory(prefix="evalspleef-envlink-") as staging:
             root = Path(staging)
-            binary = await asyncio.to_thread(self._stage, root, carrier.spec, env_id, token)
-            await carrier.upload(root, settings.agent_dir, read_only=not settings.autostart)
+            binary = await asyncio.to_thread(self._stage, root, spec, env_id, token)
+            await carrier.upload(
+                root,
+                str(settings.agent_path(spec.os)),
+                read_only=not settings.autostart and not windows,
+            )
         if settings.autostart:
             return
-        started = await carrier.exec(
+        env = settings.agent_env(env_id, spec.run_as_user, spec.os)
+        if windows:
+            await _run(
+                carrier,
+                [
+                    binary,
+                    "account",
+                    "ensure",
+                    "--name",
+                    env["ENVLINK_RUN_AS"],
+                    "--password-file",
+                    env["ENVLINK_RUN_AS_PASSWORD_FILE"],
+                ],
+                what="creating the run-as account",
+            )
+            await _run(
+                carrier,
+                [binary, "service", "install", *_service_flags(env)],
+                what="installing the env-agent service",
+            )
+            return
+        await _run(
+            carrier,
             [
                 "sh",
                 "-c",
-                f"nohup {shlex.quote(str(binary))} "
+                f"nohup {shlex.quote(binary)} "
                 f">> {shlex.quote(settings.agent_dir + '/env-agent.log')} 2>&1 < /dev/null &",
             ],
-            env=settings.agent_env(env_id, carrier.spec.run_as_user),
+            what="starting env-agent",
+            env=env,
             user=settings.agent_user,
-            timeout_s=30,
         )
-        if started.exit_code != 0:
-            raise SandboxCreateError(
-                f"starting env-agent failed with exit code {started.exit_code}: "
-                f"{started.stderr.decode(errors='replace')[:2000]}"
-            )
 
     def _stage(self, root: Path, spec: SandboxSpec, env_id: str, token: str) -> str:
         """Write the agent's credential directory locally, off the event loop."""
@@ -215,25 +245,23 @@ class RelayChannelProvider(SandboxProvider):
             root / "ca.pem",
             "".join(Path(ca).read_text(encoding="utf-8") for ca in settings.ca_files),
         )
-        lines = [
-            f"{key}={value}" for key, value in settings.agent_env(env_id, spec.run_as_user).items()
-        ]
+        env = settings.agent_env(env_id, spec.run_as_user, spec.os)
+        lines = [f"{key}={value}" for key, value in env.items()]
         (root / "envlink.env").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        binary = PurePosixPath(settings.agent_dir) / AGENT_BINARY
+        name = AGENT_BINARY + (".exe" if spec.os == OSFamily.WINDOWS else "")
         if not settings.autostart:
-            source = settings.agent_binaries / f"{spec.os}-{spec.arch}" / AGENT_BINARY
+            source = settings.agent_binaries / f"{spec.os}-{spec.arch}" / name
             if not source.is_file():
                 raise CapabilityNotSupported(
                     f"no env-agent binary for {spec.os}/{spec.arch}: {source}"
                 )
-            (root / AGENT_BINARY).write_bytes(source.read_bytes())
-            (root / AGENT_BINARY).chmod(0o755)
-        return str(binary)
+            (root / name).write_bytes(source.read_bytes())
+            (root / name).chmod(0o755)
+        return str(settings.agent_path(spec.os, name))
 
     async def create_from_snapshot(self, snapshot_id: str, spec: SandboxSpec) -> Sandbox:
         # A snapshot only speeds up a template: the channel is established on a fresh instance.
-        if spec.os != OSFamily.LINUX:
-            raise CapabilityNotSupported("envlink targets Linux environments in this round")
+        _check_os(spec)
         carrier = await self._carrier.create_from_snapshot(snapshot_id, self._carrier_spec(spec))
         try:
             return await self._open_channel(carrier)
@@ -251,3 +279,50 @@ class RelayChannelProvider(SandboxProvider):
 def _write_secret(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     os.chmod(path, 0o600)
+
+
+def _check_os(spec: SandboxSpec) -> None:
+    if spec.os not in SUPPORTED_OS:
+        raise CapabilityNotSupported(f"envlink has no env-agent for {spec.os} guests")
+
+
+def _service_flags(env: Mapping[str, str]) -> list[str]:
+    """The Windows service's configuration, the same values a POSIX agent reads from its env."""
+    flags = [
+        "-name",
+        WINDOWS_SERVICE,
+        "-relays",
+        env["ENVLINK_RELAYS"],
+        "-ca",
+        env["ENVLINK_CA_FILE"],
+        "-env-id",
+        env["ENVLINK_ENV_ID"],
+        "-state",
+        env["ENVLINK_STATE_DIR"],
+        "-token-file",
+        env["ENVLINK_TOKEN_FILE"],
+    ]
+    if env.get("ENVLINK_RUN_AS"):
+        flags += [
+            "-run-as",
+            env["ENVLINK_RUN_AS"],
+            "-run-as-password-file",
+            env["ENVLINK_RUN_AS_PASSWORD_FILE"],
+        ]
+    return flags
+
+
+async def _run(
+    carrier: Sandbox,
+    argv: list[str],
+    *,
+    what: str,
+    env: Mapping[str, str] | None = None,
+    user: str | None = None,
+) -> None:
+    result = await carrier.exec(argv, env=env, user=user, timeout_s=120)
+    if result.exit_code != 0:
+        raise SandboxCreateError(
+            f"{what} failed with exit code {result.exit_code}: "
+            f"{result.stderr.decode(errors='replace')[:2000]}"
+        )

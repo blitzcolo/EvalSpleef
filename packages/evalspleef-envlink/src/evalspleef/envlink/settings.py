@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from evalspleef.spi.caps import NetMode
+from evalspleef.spi.caps import NetMode, OSFamily
 from evalspleef.spi.errors import PolicyNotEnforceable
 from evalspleef.spi.sandbox import NetworkPolicy, SandboxCapabilities
 
@@ -25,6 +25,7 @@ class ChannelSettings:
     agent_dir: str = "/var/lib/envlink"
     agent_user: str = "root"
     attach_timeout_s: float = 120.0
+    windows_agent_dir: str = "C:\\ProgramData\\envlink"
 
     @classmethod
     def from_mapping(cls, config: Mapping[str, Any]) -> ChannelSettings:
@@ -43,6 +44,7 @@ class ChannelSettings:
             agent_dir=str(config.get("agent_dir", "/var/lib/envlink")),
             agent_user=str(config.get("agent_user", "root")),
             attach_timeout_s=float(config.get("attach_timeout_s", 120)),
+            windows_agent_dir=str(config.get("windows_agent_dir", "C:\\ProgramData\\envlink")),
         )
         if not settings.relays:
             raise ValueError("envlink.relays must list at least one wss URL")
@@ -54,20 +56,30 @@ class ChannelSettings:
     def relay_hosts(self) -> tuple[str, ...]:
         return tuple(host for url in self.relays if (host := urlsplit(url).hostname) is not None)
 
-    def agent_env(self, env_id: str, run_as: str) -> dict[str, str]:
+    def agent_path(self, os: OSFamily, *parts: str) -> PurePath:
+        """A path under the env-agent directory of a guest running ``os``."""
+        if os == OSFamily.WINDOWS:
+            return PureWindowsPath(self.windows_agent_dir, *parts)
+        return PurePosixPath(self.agent_dir, *parts)
+
+    def agent_env(self, env_id: str, run_as: str, os: OSFamily = OSFamily.LINUX) -> dict[str, str]:
         """The env-agent's own settings, never a sandbox-wide variable.
 
         ``run_as`` is the account user commands run as, so the agent under test never runs
-        as env-agent's privileged account.
+        as env-agent's privileged account. A Windows guest switches accounts with a password,
+        which env-agent creates and keeps in a file only SYSTEM and Administrators can read.
         """
-        return {
+        env = {
             "ENVLINK_RUN_AS": run_as,
             "ENVLINK_ENV_ID": env_id,
             "ENVLINK_RELAYS": ",".join(self.relays),
-            "ENVLINK_CA_FILE": str(PurePosixPath(self.agent_dir) / "ca.pem"),
-            "ENVLINK_TOKEN_FILE": str(PurePosixPath(self.agent_dir) / "token"),
-            "ENVLINK_STATE_DIR": str(PurePosixPath(self.agent_dir) / "state"),
+            "ENVLINK_CA_FILE": str(self.agent_path(os, "ca.pem")),
+            "ENVLINK_TOKEN_FILE": str(self.agent_path(os, "token")),
+            "ENVLINK_STATE_DIR": str(self.agent_path(os, "state")),
         }
+        if os == OSFamily.WINDOWS:
+            env["ENVLINK_RUN_AS_PASSWORD_FILE"] = str(self.agent_path(os, "run-as.password"))
+        return env
 
 
 def relay_policy(

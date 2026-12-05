@@ -62,6 +62,7 @@ class EnvlinkConfig(BaseModel):
     grace_s: float = Field(default=600, gt=0)
     autostart: bool = False
     agent_dir: str = "/var/lib/envlink"
+    windows_agent_dir: str = "C:\\ProgramData\\envlink"
     agent_user: str = "root"
     attach_timeout_s: float = Field(default=120, gt=0)
 

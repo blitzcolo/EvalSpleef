@@ -2,8 +2,9 @@
 
 Directory transfers travel as a tar archive rather than file by file: one hash-verified,
 resumable stream preserves modes and symlinks, merges like a tar extraction, and costs one
-round trip per direction instead of one per file. This needs ``tar`` and a POSIX shell in the
-guest, which is why this round targets Linux (TECH-DESIGN 7.8).
+round trip per direction instead of one per file. This needs ``tar`` in the guest: a POSIX shell
+and tar on Linux, ``cmd.exe`` and the ``tar.exe`` Windows ships since Windows 10 1803 and Server
+2019 on Windows (TECH-DESIGN 7.8).
 
 The token is never in ``spec.env`` and never reaches a command's environment: exec builds its
 environment from ``spec.env`` plus the caller's env only (I8, TECH-DESIGN 7.8).
@@ -23,6 +24,7 @@ from collections.abc import Coroutine, Mapping
 from pathlib import Path
 from typing import Any
 
+from evalspleef.spi.caps import OSFamily
 from evalspleef.spi.errors import CapabilityNotSupported
 from evalspleef.spi.sandbox import ExecResult, NetworkPolicy, OutputCallback, Sandbox
 
@@ -39,6 +41,8 @@ class RelaySandbox(Sandbox):
         self._client = client
         self.id = carrier.id
         self.spec = carrier.spec
+        self._windows = carrier.spec.os == OSFamily.WINDOWS
+        self._windows_temp: str | None = None
 
     @property
     def client(self) -> EnvlinkClient:
@@ -74,7 +78,7 @@ class RelaySandbox(Sandbox):
             self._client.exec(
                 rid,
                 cmd,
-                cwd=cwd or "/workspace",
+                cwd=cwd or (None if self._windows else "/workspace"),
                 env=merged,
                 timeout_s=timeout_s,
                 max_output_bytes=max_output_bytes,
@@ -105,13 +109,10 @@ class RelaySandbox(Sandbox):
         local = Path(local)
         if local.is_dir():
             archive = await asyncio.to_thread(_pack_directory, local)
-            staging = f"{SCRATCH_DIR}/.envlink-upload-{uuid.uuid4().hex}.tar"
+            staging = await self._scratch("upload")
             try:
                 await self._client.write_file(new_rid(), staging, archive)
-                await self._checked_exec(
-                    f"mkdir -p {shlex.quote(remote)} && "
-                    f"tar -xf {shlex.quote(staging)} -C {shlex.quote(remote)}"
-                )
+                await self._checked_exec(self._extract_command(staging, remote))
             finally:
                 await self._cleanup(staging)
             return
@@ -129,11 +130,14 @@ class RelaySandbox(Sandbox):
             raise EnvRequestError("not_found", f"remote path does not exist: {remote}")
         if info.get("sha256") is None:
             # fstat omits the hash for directories; a directory travels as a tar archive.
-            staging = f"{SCRATCH_DIR}/.envlink-download-{uuid.uuid4().hex}.tar"
+            staging = await self._scratch("download")
             try:
-                await self._checked_exec(
-                    f"tar -cf {shlex.quote(staging)} -C {shlex.quote(remote)} ."
-                )
+                if self._windows:
+                    await self._checked_exec(f'tar -cf "{staging}" -C "{remote}" .')
+                else:
+                    await self._checked_exec(
+                        f"tar -cf {shlex.quote(staging)} -C {shlex.quote(remote)} ."
+                    )
                 archive = await self._client.read_file(new_rid(), staging, max_bytes=max_bytes)
             finally:
                 await self._cleanup(staging)
@@ -151,8 +155,35 @@ class RelaySandbox(Sandbox):
                 f"{result.stderr.decode(errors='replace')[:2000]}",
             )
 
+    async def _scratch(self, kind: str) -> str:
+        name = f".envlink-{kind}-{uuid.uuid4().hex}.tar"
+        if not self._windows:
+            return f"{SCRATCH_DIR}/{name}"
+        # The command account cannot create files in C:\Windows\Temp; its own TEMP it can.
+        if self._windows_temp is None:
+            found = await self._client.exec(new_rid(), "echo %TEMP%", timeout_s=60)
+            temp = found.stdout.decode(errors="replace").strip()
+            if found.exit_code != 0 or not temp or "%" in temp:
+                raise EnvRequestError("internal", f"cannot resolve the guest's TEMP: {temp!r}")
+            self._windows_temp = temp
+        return f"{self._windows_temp}\\{name}"
+
+    def _extract_command(self, staging: str, remote: str) -> str:
+        if self._windows:
+            # cmd.exe quoting: a Windows path cannot contain a double quote.
+            return (
+                f'(if not exist "{remote}" mkdir "{remote}") && tar -xf "{staging}" -C "{remote}"'
+            )
+        return (
+            f"mkdir -p {shlex.quote(remote)} && "
+            f"tar -xf {shlex.quote(staging)} -C {shlex.quote(remote)}"
+        )
+
     async def _cleanup(self, remote: str) -> None:
-        await self._client.exec(new_rid(), ["rm", "-f", remote], timeout_s=60)
+        command: str | list[str] = (
+            f'del /f /q "{remote}"' if self._windows else ["rm", "-f", remote]
+        )
+        await self._client.exec(new_rid(), command, timeout_s=60)
 
     async def destroy(self) -> None:
         await self._client.close()
