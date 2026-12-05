@@ -23,6 +23,7 @@ func shimHelper(args []string) int {
 	fs := flag.NewFlagSet("shim", flag.ExitOnError)
 	dir := fs.String("state", "", "state directory")
 	rid := fs.String("rid", "", "request id")
+	runAs := fs.String("run-as", "", "account user commands run as")
 	_ = fs.Parse(args)
 	st, err := state.OpenExisting(*dir)
 	if err != nil {
@@ -37,7 +38,7 @@ func shimHelper(args []string) int {
 			_, _ = r.Read(make([]byte, 1))
 		}
 	}
-	return RunShim(ShimOptions{Store: st, Rid: *rid, LockFD: 3, StatusFD: 4, Logf: func(format string, args ...any) {
+	return RunShim(ShimOptions{Store: st, Rid: *rid, RunAs: *runAs, LockFD: 3, StatusFD: 4, Logf: func(format string, args ...any) {
 		_, _ = os.Stderr.WriteString("shim: " + format + "\n")
 		_ = args
 	}})

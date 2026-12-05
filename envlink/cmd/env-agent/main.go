@@ -29,6 +29,7 @@ func main() {
 	envID := fs.String("env-id", "", "environment id; env ENVLINK_ENV_ID")
 	stateDir := fs.String("state", "", "state directory; env ENVLINK_STATE_DIR")
 	tokenFile := fs.String("token-file", "", "file holding the env token; env ENVLINK_TOKEN_FILE")
+	runAs := fs.String("run-as", "", "account user commands run as (name or uid); env ENVLINK_RUN_AS")
 	_ = fs.Parse(os.Args[1:])
 
 	cfg := agent.ConfigFromEnv()
@@ -40,6 +41,7 @@ func main() {
 	setString(&cfg.EnvID, *envID)
 	setString(&cfg.StateDir, *stateDir)
 	setString(&cfg.TokenFile, *tokenFile)
+	setString(&cfg.RunAs, *runAs)
 	// The token is read once here; nothing ENVLINK_* stays in this process's environment,
 	// so neither the shim nor any user command can read it back.
 	if _, err := cfg.ReadToken(); err != nil {
@@ -64,6 +66,7 @@ func shimMain(args []string) int {
 	fs := flag.NewFlagSet("shim", flag.ExitOnError)
 	stateDir := fs.String("state", "", "state directory")
 	rid := fs.String("rid", "", "request id")
+	runAs := fs.String("run-as", "", "account user commands run as")
 	_ = fs.Parse(args)
 	if *stateDir == "" || *rid == "" {
 		fmt.Fprintln(os.Stderr, "shim: --state and --rid are required")
@@ -74,7 +77,7 @@ func shimMain(args []string) int {
 		fmt.Fprintln(os.Stderr, "shim:", err)
 		return 70
 	}
-	return jobs.RunShim(jobs.ShimOptions{Store: st, Rid: *rid, LockFD: 3, StatusFD: 4, Logf: log.Printf})
+	return jobs.RunShim(jobs.ShimOptions{Store: st, Rid: *rid, RunAs: *runAs, LockFD: 3, StatusFD: 4, Logf: log.Printf})
 }
 
 func setString(dst *string, v string) {

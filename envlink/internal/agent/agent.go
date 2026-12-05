@@ -34,7 +34,8 @@ type Config struct {
 	TokenFile    string
 	Token        string // already read; TokenFile is preferred
 	ShimPath     string
-	NoReserve    bool // tests skip the 16 MiB metadata reserve
+	RunAs        string // account user commands run as; empty = env-agent's own
+	NoReserve    bool   // tests skip the 16 MiB metadata reserve
 	Hop          hop.Options
 	PollEvery    time.Duration
 	Logf         func(string, ...any)
@@ -50,6 +51,7 @@ func ConfigFromEnv() Config {
 		StateDir:     os.Getenv("ENVLINK_STATE_DIR"),
 		TokenFile:    os.Getenv("ENVLINK_TOKEN_FILE"),
 		Token:        os.Getenv("ENVLINK_TOKEN"),
+		RunAs:        os.Getenv("ENVLINK_RUN_AS"),
 	}
 }
 
@@ -152,6 +154,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 	a.jobs = jobs.NewManager(st, a)
 	a.jobs.ShimPath = cfg.ShimPath
+	a.jobs.RunAs = cfg.RunAs
 	if a.jobs.ShimPath == "" {
 		exe, err := os.Executable()
 		if err != nil {

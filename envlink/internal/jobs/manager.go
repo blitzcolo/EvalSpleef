@@ -47,7 +47,9 @@ type Manager struct {
 	st       *state.Store
 	send     Sender
 	ShimPath string
-	Now      func() time.Time
+	// RunAs is the account user commands run as; empty means env-agent's own account.
+	RunAs string
+	Now   func() time.Time
 	// PollEvery is how often an attached watcher re-checks a job it did not launch itself.
 	PollEvery time.Duration
 	Logf      func(format string, args ...any)

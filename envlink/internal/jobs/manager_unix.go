@@ -16,7 +16,7 @@ func (m *Manager) launch(rec *Record, lk *jobLock) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(m.ShimPath, "shim", "--state", m.st.Dir, "--rid", rec.Rid)
+	cmd := exec.Command(m.ShimPath, "shim", "--state", m.st.Dir, "--rid", rec.Rid, "--run-as", m.RunAs)
 	cmd.ExtraFiles = []*os.File{lk.f, statusW}
 	// The shim gets an empty environment: no ENVLINK_* value can travel through it.
 	cmd.Env = []string{}

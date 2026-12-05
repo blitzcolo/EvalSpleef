@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -89,14 +91,25 @@ func runShim(o ShimOptions) int {
 		o.Logf("command: %v", err)
 		return 70
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	account, startErr := RunAccount(o.RunAs)
+	if startErr != nil {
+		startErr = fmt.Errorf("run-as account %q: %w", o.RunAs, startErr)
+	}
+	childEnv := ChildEnv(rec.Env, account)
+	cmd := exec.Command(LookPathIn(argv[0], childEnv), argv[1:]...)
+	cmd.Args[0] = argv[0]
 	if rec.Cwd != "" {
 		cmd.Dir = rec.Cwd
 	} else {
 		cmd.Dir = "/"
 	}
-	cmd.Env = ChildEnv(rec.Env)
+	cmd.Env = childEnv
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if startErr == nil && account != nil {
+		// The command runs as the run-as account, never as env-agent's own (privileged)
+		// account; a carrier that cannot switch users makes the start fail, not run as root.
+		cmd.SysProcAttr.Credential, startErr = credentialFor(account)
+	}
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		return 70
@@ -106,8 +119,11 @@ func runShim(o ShimOptions) int {
 		return 70
 	}
 	cmd.Stdout, cmd.Stderr = outW, errW
-	if err := cmd.Start(); err != nil {
-		_ = errLog.Write([]byte(fmt.Sprintf("env-agent: cannot start command: %v\n", err)))
+	if startErr == nil {
+		startErr = cmd.Start()
+	}
+	if startErr != nil {
+		_ = errLog.Write([]byte(fmt.Sprintf("env-agent: cannot start command: %v\n", startErr)))
 		outW.Close()
 		errW.Close()
 		outR.Close()
@@ -244,4 +260,21 @@ func exitCode(waitErr error) int {
 		return ee.ExitCode()
 	}
 	return 127
+}
+
+// credentialFor switches a command to account. Nothing changes when env-agent already runs as
+// that uid: setgroups would need CAP_SETGID, which an unprivileged env-agent does not have.
+func credentialFor(account *user.User) (*syscall.Credential, error) {
+	uid, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("run-as uid %q: %w", account.Uid, err)
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("run-as gid %q: %w", account.Gid, err)
+	}
+	if uint32(uid) == uint32(os.Getuid()) {
+		return nil, nil
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}, nil
 }

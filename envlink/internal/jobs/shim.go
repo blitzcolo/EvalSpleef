@@ -13,6 +13,8 @@ type ShimOptions struct {
 	Rid      string
 	LockFD   uintptr
 	StatusFD uintptr
+	// RunAs is the account user commands run as (a name or a uid); empty means the shim's own.
+	RunAs string
 	// Logf receives shim diagnostics; it never carries the job's own output.
 	Logf func(format string, args ...any)
 }
