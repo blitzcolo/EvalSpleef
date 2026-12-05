@@ -66,7 +66,7 @@ from .isolation import isolation_profile
 from .sandbox import DockerSandbox
 from .template_build import build_image
 
-_ALLOWED_CAP_ADD = frozenset({"SETUID", "SETGID"})
+_ALLOWED_CAP_ADD = frozenset({"SETUID", "SETGID", "CHOWN", "DAC_OVERRIDE"})
 _LABEL_KEY_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 _ZERO_DIGEST = "sha256:" + "0" * 64
 #: Engine endpoints on this machine; any other scheme (tcp, ssh, http) may be remote.
@@ -106,9 +106,10 @@ class DockerProvider(SandboxProvider):
         self._max_concurrency = _config_int(config, "max_concurrency", 16)
         self._max_lifetime_s = _config_int(config, "max_lifetime_s", 7200)
         self._pids_limit = _config_int(config, "pids_limit", 256)
-        # Only the capabilities env-agent needs to start user commands as the run-as account
-        # (exec_channel: relay). They are effective for root processes only, so the agent under
-        # test (a non-root user, no-new-privileges) gains nothing from them.
+        # Only the capabilities env-agent (root, exec_channel: relay) needs to start user commands
+        # as the run-as account and to hand it the files it writes. They are effective for root
+        # processes only, so the agent under test (a non-root user, no-new-privileges) gains
+        # nothing from them.
         cap_add = [str(cap).upper() for cap in config.get("cap_add", [])]
         if not set(cap_add) <= _ALLOWED_CAP_ADD:
             raise SpleefError(
