@@ -15,6 +15,7 @@ from evalspleef.spi.errors import (
     QuotaExceeded,
     SandboxCreateError,
     SandboxLost,
+    SpleefError,
 )
 from evalspleef.spi.sandbox import NetworkPolicy
 
@@ -135,6 +136,28 @@ def test_a_client_is_closed_when_its_loop_shuts_down() -> None:
     clients = [asyncio.run(bind()), asyncio.run(bind())]
     assert clients[0] is not clients[1]
     assert [client.session.closed for client in clients] == [True, True]
+
+
+async def test_cap_add_reaches_root_only(spec_factory) -> None:
+    provider = DockerProvider(
+        "adapter-test-capadd", {"max_concurrency": 2, "cap_add": ["setuid", "setgid"]}, _Secrets()
+    )
+    sandbox = await provider.create(spec_factory("prov-capadd"))
+    try:
+        probe = ["sh", "-c", "grep CapEff /proc/self/status | cut -f2"]
+        as_root = await sandbox.exec(probe, user="0", timeout_s=30)
+        as_agent = await sandbox.exec(probe, timeout_s=30)
+        setuid_bit = 1 << 7
+        assert int(as_root.stdout.decode().strip(), 16) & setuid_bit
+        assert int(as_agent.stdout.decode().strip(), 16) == 0
+    finally:
+        await sandbox.destroy()
+        await provider.close()
+
+
+def test_cap_add_refuses_anything_but_setuid_and_setgid() -> None:
+    with pytest.raises(SpleefError, match="cap_add"):
+        DockerProvider("adapter-test-capadd", {"cap_add": ["SYS_ADMIN"]}, _Secrets())
 
 
 async def test_fail_next_create(provider, spec_factory) -> None:
