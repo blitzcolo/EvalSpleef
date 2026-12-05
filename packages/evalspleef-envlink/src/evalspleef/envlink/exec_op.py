@@ -51,12 +51,15 @@ async def run_command(
     request: Header = {
         "k": "exec",
         "rid": rid,
-        "cwd": cwd,
         "env": dict(env),
-        "timeout_s": timeout_s,
         "background": background,
         "gc": list(gc),
     }
+    # Unset optional fields are omitted: the spec types them, and null is not a number.
+    if cwd is not None:
+        request["cwd"] = cwd
+    if timeout_s is not None:
+        request["timeout_s"] = timeout_s
     if isinstance(command, str):
         request["shell"] = command
     else:

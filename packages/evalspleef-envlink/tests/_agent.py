@@ -317,6 +317,12 @@ class FakeEnvAgent:
 
     async def _exec(self, ws: ClientWebSocketResponse, header: Header) -> None:
         rid = str(header["rid"])
+        timeout = header.get("timeout_s", 0)
+        if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+            # As the Go env-agent: a timeout_s that is present must be a number.
+            error = {"k": "error", "rid": rid, "code": "bad_request", "msg": "bad timeout_s"}
+            await self._ctl_send(ws, error)
+            return
         job = self.jobs.get(rid)
         if job is not None:
             # Idempotency: a known rid never runs again; it re-attaches or replays the record.
