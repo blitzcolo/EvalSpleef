@@ -200,6 +200,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.suspendWatch(ctx)
 	failed, round := 0, 0
 	for ctx.Err() == nil {
+		a.dialer.Budget = AttemptBudgetFor(round)
 		conn, err := a.dialer.Dial(ctx, relays[0])
 		if err != nil {
 			a.logf("relay %s: %v", relays[0], err)

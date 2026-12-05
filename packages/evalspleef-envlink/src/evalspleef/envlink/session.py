@@ -23,6 +23,17 @@ from .sender import Sender
 from .timing import DisconnectLog, Timers
 
 HANDSHAKE_TIMEOUT_S = 20.0
+HANDSHAKE_TIMEOUT_MAX_S = 120.0
+
+
+def handshake_timeout(base_s: float, timeouts: int) -> float:
+    """The handshake budget after ``timeouts`` consecutive timed-out handshakes: doubling, 120 s at most.
+
+    On a lossy, slow path one round trip can stall for tens of seconds in TCP retransmission
+    backoff; a fixed budget would drop every new path before its answer arrived, forever.
+    """
+    return min(base_s * (1 << min(timeouts, 8)), max(base_s, HANDSHAKE_TIMEOUT_MAX_S))
+
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +58,7 @@ class Session:
         self.clock = clock
         self.grace_s = grace_s
         self.handshake_timeout_s = handshake_timeout_s
+        self._handshake_timeouts = 0
         self.disconnect_log = DisconnectLog()
         self._timers = Timers(clock)
         self.flow = ControlFlow()
@@ -207,7 +219,10 @@ class Session:
             ctl_recv=self.flow.recv,
         )
         self._timers.schedule(
-            "handshake", self.clock.now() + self.handshake_timeout_s, self._handshake_expired
+            "handshake",
+            self.clock.now()
+            + handshake_timeout(self.handshake_timeout_s, self._handshake_timeouts),
+            self._handshake_expired,
         )
         await link.send_inner(encode(header, limit=INNER_FRAME_MAX))
 
@@ -221,6 +236,7 @@ class Session:
             header, session_id=self.session_id, seen=self.seen, ctl_sent=self.flow.sent
         )
         self._active = self._key(event)
+        self._handshake_timeouts = 0
         self._online.discard(self._active)
         if state.reset:
             self.flow.reset()
@@ -256,6 +272,7 @@ class Session:
 
     async def _handshake_expired(self) -> None:
         if self._handshaking is not None:
+            self._handshake_timeouts += 1
             log.warning("envlink handshake timed out; dropping the path")
             await self._handshaking[0].drop()
 

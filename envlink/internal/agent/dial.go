@@ -27,11 +27,12 @@ import (
 
 // Defaults from protocol.md section 8.
 const (
-	AttemptBudget   = 6 * time.Second
-	BackoffInitial  = 500 * time.Millisecond
-	BackoffMax      = 30 * time.Second
-	SocketSendBuf   = 128 << 10
-	KeepAlivePeriod = 30 * time.Second
+	AttemptBudget    = 6 * time.Second
+	AttemptBudgetMax = 30 * time.Second
+	BackoffInitial   = 500 * time.Millisecond
+	BackoffMax       = 30 * time.Second
+	SocketSendBuf    = 128 << 10
+	KeepAlivePeriod  = 30 * time.Second
 )
 
 // Dialer dials one env connection to a relay: pinned roots, optional HTTPS_PROXY CONNECT,
@@ -308,6 +309,17 @@ func deadlineOf(ctx context.Context) time.Time {
 func basicAuth(u *url.Userinfo) string {
 	pw, _ := u.Password()
 	return base64.StdEncoding.EncodeToString([]byte(u.Username() + ":" + pw))
+}
+
+// AttemptBudgetFor is the budget of an attempt after round whole failed rounds: 6 s, doubling,
+// capped at 30 s. A fixed 6 s budget can never complete TCP, TLS and hello on a path with a 2 s
+// one-way delay (about four delayed flights), so an endpoint cut off there would never return.
+func AttemptBudgetFor(round int) time.Duration {
+	d := AttemptBudget << min(round, 8)
+	if d > AttemptBudgetMax || d <= 0 {
+		return AttemptBudgetMax
+	}
+	return d
 }
 
 // Backoff is the full-jitter delay after a whole round of relays failed. Within a round a

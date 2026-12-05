@@ -11,7 +11,9 @@ from envlink_fakes_agent import Job
 
 from evalspleef.envlink import SessionLost
 from evalspleef.envlink.ctl import ControlFlow
+from evalspleef.envlink.link import attempt_budget
 from evalspleef.envlink.sender import Sender
+from evalspleef.envlink.session import handshake_timeout
 from evalspleef.spi.errors import SandboxLost
 
 TIMEOUT = 10.0
@@ -221,3 +223,15 @@ async def test_a_send_on_a_dead_link_waits_for_the_session_to_switch_paths() -> 
     await asyncio.wait_for(sender.request({"k": "fstat", "rid": "r-2", "path": "/"}), TIMEOUT)
     assert dead.attempts == 1
     assert len(live.sent) == 2
+
+
+def test_the_attempt_budget_grows_after_failures_and_stops_at_30_s() -> None:
+    # A path with a 2 s one-way delay needs about 8 s for TCP, TLS and the handshake.
+    assert [attempt_budget(n) for n in range(5)] == [6.0, 12.0, 24.0, 30.0, 30.0]
+    assert attempt_budget(10_000) == 30.0
+
+
+def test_the_handshake_budget_doubles_after_each_timeout_up_to_120_s() -> None:
+    assert [handshake_timeout(20.0, n) for n in range(5)] == [20.0, 40.0, 80.0, 120.0, 120.0]
+    assert handshake_timeout(20.0, 10_000) == 120.0
+    assert handshake_timeout(300.0, 3) == 300.0  # a configured budget above the cap is kept

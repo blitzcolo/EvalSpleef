@@ -192,6 +192,20 @@ func startConnectProxy(t *testing.T, targets chan<- string) string {
 	return ln.Addr().String()
 }
 
+// TestAttemptBudgetGrowsAfterFailedRounds: the first attempt keeps the 6 s budget, each whole
+// failed round doubles it, and it never exceeds 30 s, so a slow path is eventually reachable.
+func TestAttemptBudgetGrowsAfterFailedRounds(t *testing.T) {
+	want := []time.Duration{6 * time.Second, 12 * time.Second, 24 * time.Second, 30 * time.Second, 30 * time.Second}
+	for round, w := range want {
+		if got := AttemptBudgetFor(round); got != w {
+			t.Fatalf("round %d: budget %s, want %s", round, got, w)
+		}
+	}
+	if got := AttemptBudgetFor(1 << 20); got != AttemptBudgetMax {
+		t.Fatalf("a huge round count gives %s", got)
+	}
+}
+
 func TestBackoffFullJitterAndRotation(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(1, 2))
 	for round := range 12 {

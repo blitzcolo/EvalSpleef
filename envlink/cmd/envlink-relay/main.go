@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"evalspleef/envlink/internal/devpki"
 	"evalspleef/envlink/internal/relay"
@@ -55,7 +54,7 @@ func main() {
 		Handler:           relay.New(relay.Config{Keys: pubs}),
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}},
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: relay.HandshakeWait, // also bounds the TLS handshake
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

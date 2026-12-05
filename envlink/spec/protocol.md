@@ -193,13 +193,17 @@ connection gets `{"t": "error", "code": "env_offline", "env_id": "..."}` and is 
 
 ### 4.7 Dialling
 
-- Each attempt (TCP + TLS + hello/welcome) has a 6 s budget. Several addresses of one host are
+- Each attempt (TCP + TLS + hello/welcome) has a 6 s budget; after each whole failed round (C:
+  each consecutive failure of one relay) the budget doubles, up to 30 s. With a 2 s one-way delay
+  an attempt needs about 8 s, so a fixed budget would never bring an endpoint back. Several addresses of one host are
   raced as one attempt; with dual stack, attempts race only up to the TLS handshake, and only the
   winner sends `hello`.
 - E holds an ordered relay list and connects to one at a time. C connects to every relay it is
   configured with and subscribes on each; frames from an env arrive on whichever relay holds it.
 - C sends end-to-end frames only on the path whose handshake completed; frames still arriving on
   any other relay connection after a handshake elsewhere are dropped.
+- R waits up to 30 s for TLS, the WebSocket upgrade and `hello` on a new connection, so that no
+  attempt within the longest budget is cut off by R.
 - A failed relay moves to the end of the current round without waiting. Only after a whole round
   fails does the endpoint back off: 0.5 s, doubling, capped at 30 s, with full jitter.
 
@@ -458,8 +462,10 @@ event.
 | header limit | 4096 bytes |
 | socket send buffer | about 128 KiB |
 | idle ping, pong timeout, failures to declare dead | 10 s, 5 s, 3 |
-| attempt budget | 6 s |
+| attempt budget | 6 s, doubling after each failed round, 30 s at most |
 | backoff | 0.5 s doubling to 30 s, full jitter, only after a full round |
+| R wait for TLS, upgrade and `hello` | 30 s |
+| C handshake budget | 20 s, doubling after each timed-out handshake, 120 s at most; reset by a completed handshake |
 | control replay buffer | 8 MiB per direction |
 | relay write buffer per connection | 1 MiB |
 | per-job output cap | 64 MiB |
