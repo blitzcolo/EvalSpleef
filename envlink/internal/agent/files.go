@@ -22,6 +22,7 @@ import (
 var (
 	errNotFound   = errors.New("not found")
 	errPathDenied = errors.New("path denied")
+	errTargetBusy = errors.New("target busy")
 )
 
 // upload is one registered in-progress write: meta/uploads/<rid>.json plus the temporary
@@ -240,6 +241,10 @@ func (f *files) commit(rid string) error {
 	if up == nil {
 		return jobs.UnknownRid(rid)
 	}
+	if up.f == nil && !up.Complete {
+		// A commit whose rename failed closed the temporary file; fput.begin reopens it.
+		return errors.New("no open write for this rid; send fput.begin again")
+	}
 	if up.Complete {
 		if sum, err := fileHash(up.Path); err != nil || sum != up.SHA256 {
 			return errors.New("target changed under a completed transfer")
@@ -281,10 +286,12 @@ func (f *files) commit(rid string) error {
 	if err := up.f.Sync(); err != nil {
 		return err
 	}
-	if err := up.f.Close(); err != nil {
+	err = up.f.Close()
+	up.f = nil
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath(rid, up.Path), up.Path); err != nil {
+	if err := renameIntoPlace(tmpPath(rid, up.Path), up.Path); err != nil {
 		return err
 	}
 	if d, err := os.Open(filepath.Dir(up.Path)); err == nil {

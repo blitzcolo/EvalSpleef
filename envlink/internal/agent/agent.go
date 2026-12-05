@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -35,10 +36,12 @@ type Config struct {
 	Token        string // already read; TokenFile is preferred
 	ShimPath     string
 	RunAs        string // account user commands run as; empty = env-agent's own
-	NoReserve    bool   // tests skip the 16 MiB metadata reserve
-	Hop          hop.Options
-	PollEvery    time.Duration
-	Logf         func(string, ...any)
+	// RunAsPasswordFile holds the run-as account's password; Windows needs it to log on.
+	RunAsPasswordFile string
+	NoReserve         bool // tests skip the 16 MiB metadata reserve
+	Hop               hop.Options
+	PollEvery         time.Duration
+	Logf              func(string, ...any)
 }
 
 // ConfigFromEnv reads the documented environment variables.
@@ -52,6 +55,8 @@ func ConfigFromEnv() Config {
 		TokenFile:    os.Getenv("ENVLINK_TOKEN_FILE"),
 		Token:        os.Getenv("ENVLINK_TOKEN"),
 		RunAs:        os.Getenv("ENVLINK_RUN_AS"),
+
+		RunAsPasswordFile: os.Getenv("ENVLINK_RUN_AS_PASSWORD_FILE"),
 	}
 }
 
@@ -96,6 +101,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if len(cfg.Relays) == 0 {
 		return nil, errors.New("agent: no relays configured")
+	}
+	if runtime.GOOS == "windows" && cfg.RunAs != "" && cfg.RunAsPasswordFile == "" {
+		return nil, errors.New("agent: a run-as account on windows needs ENVLINK_RUN_AS_PASSWORD_FILE")
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
@@ -155,6 +163,7 @@ func New(cfg Config) (*Agent, error) {
 	a.jobs = jobs.NewManager(st, a)
 	a.jobs.ShimPath = cfg.ShimPath
 	a.jobs.RunAs = cfg.RunAs
+	a.jobs.RunAsPasswordFile = cfg.RunAsPasswordFile
 	if a.jobs.ShimPath == "" {
 		exe, err := os.Executable()
 		if err != nil {

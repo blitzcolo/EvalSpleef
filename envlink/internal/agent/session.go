@@ -242,6 +242,8 @@ func codeFor(err error) string {
 		return "not_found"
 	case errors.Is(err, errPathDenied):
 		return "path_denied"
+	case errors.Is(err, errTargetBusy):
+		return "target_busy"
 	default:
 		return "bad_request"
 	}

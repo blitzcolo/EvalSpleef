@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,16 +33,16 @@ func TestMain(m *testing.M) {
 }
 
 func shimHelper(args []string) int {
-	fs := flag.NewFlagSet("shim", flag.ExitOnError)
-	dir := fs.String("state", "", "state directory")
-	rid := fs.String("rid", "", "request id")
-	runAs := fs.String("run-as", "", "account user commands run as")
-	_ = fs.Parse(args)
-	st, err := state.OpenExisting(*dir)
+	o, dir, err := jobs.ParseShimArgs(args)
+	if err != nil {
+		return 64
+	}
+	st, err := state.OpenExisting(dir)
 	if err != nil {
 		return 70
 	}
-	return jobs.RunShim(jobs.ShimOptions{Store: st, Rid: *rid, RunAs: *runAs, LockFD: 3, StatusFD: 4})
+	o.Store = st
+	return jobs.RunShim(o)
 }
 
 type world struct {
@@ -106,7 +105,7 @@ func TestEndToEndCommandAndFiles(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	counter := filepath.Join(w.dir, "counter")
-	script := "echo run >> " + counter + "; echo hello; echo oops >&2"
+	script := shellScript(appendRun(counter), echo("hello"), echoErr("oops"))
 	ev, err := w.client.Exec(ctx, frame.Header{"rid": "r-1", "shell": script})
 	if err != nil {
 		t.Fatal(err)
@@ -115,11 +114,11 @@ func TestEndToEndCommandAndFiles(t *testing.T) {
 		t.Fatalf("job %v", ev)
 	}
 	out, err := w.client.ReadOutput(ctx, "r-1", "out", ev.EndOff["out"])
-	if err != nil || string(out.Data) != "hello\n" {
+	if err != nil || string(out.Data) != "hello"+nl {
 		t.Fatalf("stdout %q %v", out.Data, err)
 	}
 	errOut, err := w.client.ReadOutput(ctx, "r-1", "err", ev.EndOff["err"])
-	if err != nil || string(errOut.Data) != "oops\n" {
+	if err != nil || string(errOut.Data) != "oops"+nl {
 		t.Fatalf("stderr %q %v", errOut.Data, err)
 	}
 
@@ -184,7 +183,7 @@ func TestRelayKilledMidTransfer(t *testing.T) {
 	}
 
 	counter := filepath.Join(w.dir, "counter")
-	script := "sleep 1; echo run >> " + counter + "; echo finished"
+	script := shellScript(pause(), appendRun(counter), echo("finished"))
 	type execResult struct {
 		ev  client.JobEvent
 		err error
@@ -231,7 +230,7 @@ func TestRelayKilledMidTransfer(t *testing.T) {
 		t.Fatalf("command ran %d times across a relay restart, want exactly once", n)
 	}
 	out, err := w.client.ReadOutput(ctx, "crash-1", "out", res.ev.EndOff["out"])
-	if err != nil || string(out.Data) != "finished\n" {
+	if err != nil || string(out.Data) != "finished"+nl {
 		t.Fatalf("output after reconnect: %q %v", out.Data, err)
 	}
 }
@@ -243,7 +242,7 @@ func TestReconnectResumesWithoutReset(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	counter := filepath.Join(w.dir, "counter")
-	script := "echo run >> " + counter + "; echo hi"
+	script := shellScript(appendRun(counter), echo("hi"))
 	if _, err := w.client.Exec(ctx, frame.Header{"rid": "r-1", "shell": script}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,8 +256,8 @@ func TestReconnectResumesWithoutReset(t *testing.T) {
 	if n := runs(counter); n != 2 {
 		t.Fatalf("counter %d, want one run per distinct rid", n)
 	}
-	out, err := w.client.ReadOutput(ctx, "r-1", "out", 3)
-	if err != nil || string(out.Data) != "hi\n" {
+	out, err := w.client.ReadOutput(ctx, "r-1", "out", int64(len("hi"+nl)))
+	if err != nil || string(out.Data) != "hi"+nl {
 		t.Fatalf("old job output after reconnect: %q %v", out.Data, err)
 	}
 }

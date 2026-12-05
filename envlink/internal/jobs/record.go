@@ -38,17 +38,6 @@ type Record struct {
 	Unknown    bool             `json:"unknown"`
 }
 
-// Command returns the argv to execute: the request's argv, or a shell running its script.
-func (r *Record) Command() ([]string, error) {
-	if len(r.Argv) > 0 {
-		return r.Argv, nil
-	}
-	if r.Shell != "" {
-		return []string{shellPath, "-c", r.Shell}, nil
-	}
-	return nil, errors.New("jobs: exec needs argv or shell")
-}
-
 // Final reports whether the job has a terminal state to report.
 func (r *Record) Final() bool { return r.Finished || r.Unknown }
 

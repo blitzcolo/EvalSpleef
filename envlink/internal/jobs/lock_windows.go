@@ -1,5 +1,3 @@
-//go:build windows
-
 package jobs
 
 import (
@@ -9,30 +7,33 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const shellPath = "cmd.exe"
-
+// jobLock is meta/jobs/<rid>.lock opened with no sharing at all. Windows byte-range locks
+// belong to the process that took them and do not travel with an inherited handle, but sharing
+// is checked per open file: while any process (the shim, through its inherited handle) keeps
+// this open, every other open fails, and the last close by a dying shim frees it.
 type jobLock struct {
-	f  *os.File
-	ol windows.Overlapped
+	path string
+	f    *os.File
 }
 
-func openJobLock(path string) (*jobLock, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	return &jobLock{f: f}, nil
-}
+func openJobLock(path string) (*jobLock, error) { return &jobLock{path: path}, nil }
 
+// try takes the lock without blocking; false means a shim holds it.
 func (l *jobLock) try() (bool, error) {
-	err := windows.LockFileEx(windows.Handle(l.f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &l.ol)
-	if err == nil {
-		return true, nil
+	p16, err := windows.UTF16PtrFromString(l.path)
+	if err != nil {
+		return false, err
 	}
-	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+	h, err := windows.CreateFile(p16, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
+		windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		return false, nil
 	}
-	return false, err
+	if err != nil {
+		return false, &os.PathError{Op: "open", Path: l.path, Err: err}
+	}
+	l.f = os.NewFile(uintptr(h), l.path)
+	return true, nil
 }
 
 func (l *jobLock) close() error {
@@ -41,20 +42,9 @@ func (l *jobLock) close() error {
 	}
 	f := l.f
 	l.f = nil
-	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &l.ol)
 	return f.Close()
 }
 
-func (l *jobLock) detach() error {
-	if l.f == nil {
-		return nil
-	}
-	f := l.f
-	l.f = nil
-	return f.Close()
-}
-
-// setLockCloexec cannot be used on Windows: the shim does not run there in version 1.
-func setLockCloexec(fd uintptr) error {
-	return errors.New("jobs: inherited lock handles are not implemented on windows")
-}
+// detach drops the agent's handle after the shim inherited it; the shim's copy keeps the
+// file open, so the lock stays held.
+func (l *jobLock) detach() error { return l.close() }

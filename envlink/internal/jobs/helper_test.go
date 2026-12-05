@@ -1,9 +1,7 @@
-//go:build !windows
-
 package jobs
 
 import (
-	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,23 +9,29 @@ import (
 	"evalspleef/envlink/internal/state"
 )
 
+// testHelpers are commands a job can run as "<test binary> helper <name> args...": small,
+// controllable stand-ins for user programs (Windows tests register theirs).
+var testHelpers = map[string]func(args []string) int{}
+
 // TestMain lets the test binary act as the shim: Manager.launch runs "<binary> shim --state
-// ... --rid ..." with the job lock on fd 3 and the status pipe on fd 4, exactly as the real
+// ... --rid ..." with the job lock and the status pipe inherited, exactly as the real
 // env-agent does.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "shim" {
 		os.Exit(shimHelper(os.Args[2:]))
 	}
+	if len(os.Args) > 2 && os.Args[1] == "helper" {
+		os.Exit(testHelpers[os.Args[2]](os.Args[3:]))
+	}
 	os.Exit(m.Run())
 }
 
 func shimHelper(args []string) int {
-	fs := flag.NewFlagSet("shim", flag.ExitOnError)
-	dir := fs.String("state", "", "state directory")
-	rid := fs.String("rid", "", "request id")
-	runAs := fs.String("run-as", "", "account user commands run as")
-	_ = fs.Parse(args)
-	st, err := state.OpenExisting(*dir)
+	o, dir, err := ParseShimArgs(args)
+	if err != nil {
+		return 64
+	}
+	st, err := state.OpenExisting(dir)
 	if err != nil {
 		return 70
 	}
@@ -40,8 +44,9 @@ func shimHelper(args []string) int {
 			_, _ = r.Read(make([]byte, 1))
 		}
 	}
-	return RunShim(ShimOptions{Store: st, Rid: *rid, RunAs: *runAs, LockFD: 3, StatusFD: 4, Logf: func(format string, args ...any) {
-		_, _ = os.Stderr.WriteString("shim: " + format + "\n")
-		_ = args
-	}})
+	o.Store = st
+	o.Logf = func(format string, args ...any) {
+		_, _ = fmt.Fprintf(os.Stderr, "shim: "+format+"\n", args...)
+	}
+	return RunShim(o)
 }

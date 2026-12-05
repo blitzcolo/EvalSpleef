@@ -120,7 +120,7 @@ func TestFputContiguousOffsetsAndCommit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".tmp.w1")); !os.IsNotExist(err) {
 		t.Fatal("temporary file left behind")
 	}
-	if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o644 {
+	if st, err := os.Stat(target); err != nil || st.Mode().Perm() != modeAfterChmod(0o644) {
 		t.Fatalf("mode %v", st.Mode())
 	}
 }
@@ -207,6 +207,11 @@ func TestFputIncompleteCommit(t *testing.T) {
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatal("partial file at the target")
 	}
+	// The client gives the write up; that closes and removes the temporary file.
+	f.handle(ctx, frame.Header{"k": "fput.abort", "rid": "w5"})
+	if h := cap.last(); h.Str("code") != "aborted" {
+		t.Fatalf("abort: %v", h)
+	}
 }
 
 func TestFgetWindowsAndHash(t *testing.T) {
@@ -254,7 +259,8 @@ func TestFgetWindowsAndHash(t *testing.T) {
 func TestFgetMissingAndPathChecks(t *testing.T) {
 	f, cap := testFiles(t)
 	ctx := context.Background()
-	f.handle(ctx, frame.Header{"k": "fget", "rid": "r2", "path": "/does/not/exist", "off": 0, "max": 10})
+	missing := filepath.Join(t.TempDir(), "does", "not", "exist")
+	f.handle(ctx, frame.Header{"k": "fget", "rid": "r2", "path": missing, "off": 0, "max": 10})
 	if h := cap.last(); h.Str("code") != "not_found" {
 		t.Fatalf("%v", h)
 	}
@@ -262,7 +268,7 @@ func TestFgetMissingAndPathChecks(t *testing.T) {
 	if h := cap.last(); h.Str("code") != "path_denied" {
 		t.Fatalf("%v", h)
 	}
-	f.handle(ctx, frame.Header{"k": "fstat", "rid": "r4", "path": "/does/not/exist"})
+	f.handle(ctx, frame.Header{"k": "fstat", "rid": "r4", "path": missing})
 	if h := cap.last(); h.Str("k") != "fstat.r" || h.Bool("exists") {
 		t.Fatalf("%v", h)
 	}
@@ -282,7 +288,11 @@ func TestFputRegistrySurvivesAgentRestart(t *testing.T) {
 	f1.handle(ctx, beginFrame("w6", target, data))
 	f1.data(frame.Header{"ch": "fput", "rid": "w6", "off": 0}, data[:7])
 
-	// A new files instance over the same state directory: the in-memory handle is gone.
+	// A new files instance over the same state directory: the old agent process is gone, and its
+	// handles with it (Windows would refuse the rename while one stayed open).
+	if err := f1.ups["w6"].f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	cap2 := &fileCapture{}
 	f2 := newFiles(st, cap2, nil)
 	f2.handle(ctx, beginFrame("w6", target, data))

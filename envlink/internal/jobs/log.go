@@ -64,14 +64,14 @@ func OpenWriter(dir, stream string, sizes Sizes) (*Stream, error) {
 	s := &Stream{dir: dir, stream: stream, sizes: sizes}
 	var err error
 	hp, rp, ip := streamPaths(dir, stream)
-	if s.head, err = os.OpenFile(hp, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+	if s.head, err = openLogFile(hp, os.O_CREATE|os.O_RDWR); err != nil {
 		return nil, err
 	}
-	if s.ring, err = os.OpenFile(rp, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+	if s.ring, err = openLogFile(rp, os.O_CREATE|os.O_RDWR); err != nil {
 		s.Close()
 		return nil, err
 	}
-	if s.index, err = os.OpenFile(ip, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+	if s.index, err = openLogFile(ip, os.O_CREATE|os.O_RDWR); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func OpenReader(dir, stream string) (*Stream, error) {
 	s := &Stream{dir: dir, stream: stream}
 	var err error
 	hp, rp, ip := streamPaths(dir, stream)
-	if s.index, err = os.OpenFile(ip, os.O_RDWR, 0o600); err != nil {
+	if s.index, err = openLogFile(ip, os.O_RDWR); err != nil {
 		return nil, err
 	}
 	idx := make([]byte, indexSize)
@@ -109,11 +109,11 @@ func OpenReader(dir, stream string) (*Stream, error) {
 		s.Close()
 		return nil, errors.New("jobs: log index has no sizes")
 	}
-	if s.head, err = os.Open(hp); err != nil {
+	if s.head, err = openLogFile(hp, os.O_RDONLY); err != nil {
 		s.Close()
 		return nil, err
 	}
-	if s.ring, err = os.Open(rp); err != nil {
+	if s.ring, err = openLogFile(rp, os.O_RDONLY); err != nil {
 		s.Close()
 		return nil, err
 	}

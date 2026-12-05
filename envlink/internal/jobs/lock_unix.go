@@ -9,8 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const shellPath = "/bin/sh"
-
 // jobLock is an exclusive flock on meta/jobs/<rid>.lock. The lock belongs to the shim; the
 // agent only ever probes it, and the shim marks it close-on-exec so no user process keeps it.
 type jobLock struct {
@@ -55,10 +53,4 @@ func (l *jobLock) detach() error {
 	f := l.f
 	l.f = nil
 	return f.Close()
-}
-
-// setLockCloexec keeps the inherited job lock out of the user command's descriptor table.
-func setLockCloexec(fd uintptr) error {
-	unix.CloseOnExec(int(fd))
-	return nil
 }

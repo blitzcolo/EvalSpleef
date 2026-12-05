@@ -49,7 +49,9 @@ type Manager struct {
 	ShimPath string
 	// RunAs is the account user commands run as; empty means env-agent's own account.
 	RunAs string
-	Now   func() time.Time
+	// RunAsPasswordFile holds the run-as account's password on Windows, where the shim logs on.
+	RunAsPasswordFile string
+	Now               func() time.Time
 	// PollEvery is how often an attached watcher re-checks a job it did not launch itself.
 	PollEvery time.Duration
 	Logf      func(format string, args ...any)
