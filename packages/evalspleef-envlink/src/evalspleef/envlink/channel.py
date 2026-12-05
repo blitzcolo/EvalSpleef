@@ -27,7 +27,7 @@ from typing import Any
 
 from evalspleef.spi.caps import NetMode, OSFamily
 from evalspleef.spi.environment import ExecutionEnvironment
-from evalspleef.spi.errors import CapabilityNotSupported, SandboxCreateError
+from evalspleef.spi.errors import CapabilityNotSupported, PolicyNotEnforceable, SandboxCreateError
 from evalspleef.spi.isolation import IsolationProfile
 from evalspleef.spi.sandbox import (
     Sandbox,
@@ -165,10 +165,17 @@ class RelayChannelProvider(SandboxProvider):
     async def _install(self, carrier: Sandbox, env_id: str, token: str) -> None:
         """Upload the credentials and, unless the template autostarts, the agent binary."""
         settings = self._settings
+        # A root-owned read-only tree keeps the 0600 token readable by env-agent (root) and out of
+        # reach of the agent under test, also on carriers that drop CAP_DAC_OVERRIDE.
+        if not settings.autostart and not self._carrier.capabilities().read_only_upload:
+            raise PolicyNotEnforceable(
+                "exec_channel=relay bootstraps env-agent only on carriers with read_only_upload; "
+                "otherwise the agent under test could read the envlink token"
+            )
         with tempfile.TemporaryDirectory(prefix="evalspleef-envlink-") as staging:
             root = Path(staging)
             binary = await asyncio.to_thread(self._stage, root, carrier.spec, env_id, token)
-            await carrier.upload(root, settings.agent_dir)
+            await carrier.upload(root, settings.agent_dir, read_only=not settings.autostart)
         if settings.autostart:
             return
         started = await carrier.exec(
@@ -178,7 +185,7 @@ class RelayChannelProvider(SandboxProvider):
                 f"nohup {shlex.quote(str(binary))} "
                 f">> {shlex.quote(settings.agent_dir + '/env-agent.log')} 2>&1 < /dev/null &",
             ],
-            env=settings.agent_env(env_id),
+            env=settings.agent_env(env_id, carrier.spec.run_as_user),
             user=settings.agent_user,
             timeout_s=30,
         )
@@ -196,7 +203,9 @@ class RelayChannelProvider(SandboxProvider):
             root / "ca.pem",
             "".join(Path(ca).read_text(encoding="utf-8") for ca in settings.ca_files),
         )
-        lines = [f"{key}={value}" for key, value in settings.agent_env(env_id).items()]
+        lines = [
+            f"{key}={value}" for key, value in settings.agent_env(env_id, spec.run_as_user).items()
+        ]
         (root / "envlink.env").write_text("\n".join(lines) + "\n", encoding="utf-8")
         binary = PurePosixPath(settings.agent_dir) / AGENT_BINARY
         if not settings.autostart:

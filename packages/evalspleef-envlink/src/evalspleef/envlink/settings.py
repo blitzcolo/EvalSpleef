@@ -54,13 +54,19 @@ class ChannelSettings:
     def relay_hosts(self) -> tuple[str, ...]:
         return tuple(host for url in self.relays if (host := urlsplit(url).hostname) is not None)
 
-    def agent_env(self, env_id: str) -> dict[str, str]:
-        """The env-agent's own settings, never a sandbox-wide variable."""
+    def agent_env(self, env_id: str, run_as: str) -> dict[str, str]:
+        """The env-agent's own settings, never a sandbox-wide variable.
+
+        ``run_as`` is the account user commands run as, so the agent under test never runs
+        as env-agent's privileged account.
+        """
         return {
+            "ENVLINK_RUN_AS": run_as,
             "ENVLINK_ENV_ID": env_id,
             "ENVLINK_RELAYS": ",".join(self.relays),
             "ENVLINK_CA_FILE": str(PurePosixPath(self.agent_dir) / "ca.pem"),
             "ENVLINK_TOKEN_FILE": str(PurePosixPath(self.agent_dir) / "token"),
+            "ENVLINK_STATE_DIR": str(PurePosixPath(self.agent_dir) / "state"),
         }
 
 

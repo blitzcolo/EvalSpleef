@@ -199,9 +199,19 @@ async def test_bootstrap_exec_upload_download(
     assert "127.0.0.1" in carrier.spec.network.allow_hosts
     # The credentials reached only the agent directory, the token readable by its account alone.
     token_file = carrier._inner.root / AGENT_DIR.lstrip("/") / "token"
-    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert token_file.stat().st_mode & 0o077 == 0  # owner only
     assert carrier.bootstrap_env is not None
     assert "ENVLINK_TOKEN_FILE" in carrier.bootstrap_env
+    # Everything the Go env-agent refuses to start without (envlink/internal/agent).
+    required = {
+        "ENVLINK_ENV_ID",
+        "ENVLINK_RELAYS",
+        "ENVLINK_CA_FILE",
+        "ENVLINK_STATE_DIR",
+        "ENVLINK_RUN_AS",
+    }
+    assert required <= set(carrier.bootstrap_env)
+    assert carrier.bootstrap_env["ENVLINK_RUN_AS"] == carrier.spec.run_as_user
     assert "ENVLINK_TOKEN" not in carrier.bootstrap_env
     assert (carrier._inner.root / AGENT_DIR.lstrip("/") / "env-agent").exists()
 
