@@ -30,4 +30,8 @@ func RunShim(o ShimOptions) int {
 	return runShim(o)
 }
 
+// shimAfterStart is a test-only hook that runs after the command exists and before output
+// is drained. Crash-injection tests stop the shim there.
+var shimAfterStart func()
+
 func shimDuration(start time.Time) float64 { return time.Since(start).Seconds() }

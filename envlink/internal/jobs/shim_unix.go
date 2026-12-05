@@ -248,10 +248,6 @@ func runShim(o ShimOptions) int {
 	return 0
 }
 
-// shimAfterStart is a test-only hook that runs after the command exists and before output
-// is drained. Crash-injection tests stop the shim there.
-var shimAfterStart func()
-
 func exitCode(waitErr error) int {
 	if waitErr == nil {
 		return 0
