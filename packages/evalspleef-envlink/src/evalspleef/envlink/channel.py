@@ -74,7 +74,7 @@ class RelayChannelProvider(SandboxProvider):
     def capabilities(self) -> SandboxCapabilities:
         caps = self._carrier.capabilities()
         net_modes = set(caps.net_modes)
-        if "hostname" not in caps.allowlist_kinds:
+        if "hostname" not in caps.allowlist_kinds or NetMode.DOCS_WHITELIST not in net_modes:
             net_modes.discard(NetMode.OFF)
         return replace(
             caps,

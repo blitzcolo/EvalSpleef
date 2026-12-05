@@ -75,15 +75,18 @@ def relay_policy(
 ) -> NetworkPolicy:
     """Add the relay hosts the way control adds the gateway host (FR-SBX-12, TECH-DESIGN 7.8).
 
-    An OFF sandbox must still reach its relay, which only a hostname allowlist expresses; a
-    carrier without that kind cannot enforce the policy and creation is refused.
+    An OFF sandbox must still reach its relay and nothing else, so it becomes a whitelist of
+    the relay hosts alone (break-nat_v4: the outbound whitelist admits only the relay). A
+    carrier that cannot enforce a hostname whitelist refuses creation.
     """
     if network.mode == NetMode.FULL:
         return network
-    if network.mode == NetMode.OFF and "hostname" not in caps.allowlist_kinds:
-        raise PolicyNotEnforceable(
-            "exec_channel=relay needs the relay reachable from an OFF sandbox; the carrier "
-            "declares no hostname allowlist kind"
-        )
+    if network.mode == NetMode.OFF:
+        if "hostname" not in caps.allowlist_kinds or NetMode.DOCS_WHITELIST not in caps.net_modes:
+            raise PolicyNotEnforceable(
+                "exec_channel=relay needs the relay reachable from an OFF sandbox; the carrier "
+                "cannot enforce a hostname whitelist"
+            )
+        return replace(network, mode=NetMode.DOCS_WHITELIST, allow_hosts=tuple(hosts))
     allow = tuple(dict.fromkeys([*network.allow_hosts, *hosts]))
     return replace(network, allow_hosts=allow)
