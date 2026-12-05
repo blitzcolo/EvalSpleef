@@ -252,7 +252,8 @@ C's checks on `resumed`; any failure voids the session (`SessionLost`, section 7
 
 `reset = true` means: both control flows restart at `seq = 1`; C re-sends every request that has
 no answer yet (safe, they are idempotent by `rid`); E re-sends every job event whose delivery
-was not acknowledged (section 6.4).
+was not acknowledged (section 6.4). A final job event can therefore reach C twice after a reset
+(re-sent as unacknowledged and as the answer to the re-sent `exec`); C keeps the first per `rid`.
 
 ### 5.3 Control frames
 
@@ -367,6 +368,8 @@ payload. Extra header fields:
   job; `gap: [from, to]` when the requested range fell into the truncated middle (C receives the
   bytes after `to` next); `reclaimed: true` when the log was reclaimed.
 - `read` answers at most `max` bytes (at most 4 MiB), in frames of at most 32000 bytes total.
+  A read of an exited job stops at its `end_off`; output a background process writes later is
+  drained into the log but never served.
 - Data frames overlapping bytes C already holds are replays, not errors: C accepts them only when
   the overlapping bytes are identical. An offset ahead of what C holds, or an `eof`, `size` or
   `end_off` below it, voids the session.
@@ -410,7 +413,9 @@ Writes to `meta/` go to a temporary file in the same directory, fsync, then rena
 ### 6.2 Incarnation
 
 `incarnation = hex(sha256(boot_id || "/" || vm_generation_id || "/" || nonce))`, where `boot_id`
-is `/proc/sys/kernel/random/boot_id` on Linux (the boot time elsewhere), `vm_generation_id` is
+is `/proc/sys/kernel/random/boot_id` followed by `/` and the start time of PID 1 (`/proc/1/stat`
+field 22) on Linux, so a restarted container that shares the host kernel's `boot_id` is still a new
+generation (the boot time elsewhere), `vm_generation_id` is
 empty when the platform does not provide one, and `nonce` is a random value stored in
 `meta/session.json` and created when absent. When E starts and the stored incarnation differs from
 the computed one, E clears the state directory: a new generation never inherits old state.
