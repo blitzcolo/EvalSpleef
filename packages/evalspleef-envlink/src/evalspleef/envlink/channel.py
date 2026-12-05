@@ -34,6 +34,7 @@ from evalspleef.spi.sandbox import (
     SandboxCapabilities,
     SandboxProvider,
     SandboxSpec,
+    WritablePath,
 )
 from evalspleef.spi.secrets import SecretResolver
 
@@ -44,6 +45,8 @@ from .sandbox import RelaySandbox
 from .settings import ChannelSettings, relay_policy
 
 TOKEN_MARGIN_S = 300
+# The metadata reserve (16 MiB), the log budget (240 MiB) and the env-agent binary.
+AGENT_DIR_MB = 320
 AGENT_BINARY = "env-agent"
 
 
@@ -113,19 +116,28 @@ class RelayChannelProvider(SandboxProvider):
     async def create(self, spec: SandboxSpec) -> Sandbox:
         if spec.os != OSFamily.LINUX:
             raise CapabilityNotSupported("envlink targets Linux environments in this round")
-        settings = self._settings
-        carrier_spec = replace(
-            spec,
-            network=relay_policy(
-                spec.network, settings.relay_hosts(), self._carrier.capabilities()
-            ),
-        )
-        carrier = await self._carrier.create(carrier_spec)
+        carrier = await self._carrier.create(self._carrier_spec(spec))
         try:
             return await self._open_channel(carrier)
         except BaseException:
             await carrier.destroy()
             raise
+
+    def _carrier_spec(self, spec: SandboxSpec) -> SandboxSpec:
+        """The carrier's spec: the relay reachable, and room for env-agent when it is uploaded."""
+        settings = self._settings
+        caps = self._carrier.capabilities()
+        writable = spec.writable_paths
+        # A read-only root filesystem leaves no place for the agent's binary, credentials and
+        # state directory unless the carrier mounts agent_dir for it.
+        uploaded = not settings.autostart and caps.writable_paths
+        if uploaded and all(declared.path != settings.agent_dir for declared in writable):
+            writable = (*writable, WritablePath(settings.agent_dir, AGENT_DIR_MB))
+        return replace(
+            spec,
+            network=relay_policy(spec.network, settings.relay_hosts(), caps),
+            writable_paths=writable,
+        )
 
     async def _open_channel(self, carrier: Sandbox) -> Sandbox:
         settings = self._settings
@@ -222,13 +234,7 @@ class RelayChannelProvider(SandboxProvider):
         # A snapshot only speeds up a template: the channel is established on a fresh instance.
         if spec.os != OSFamily.LINUX:
             raise CapabilityNotSupported("envlink targets Linux environments in this round")
-        carrier_spec = replace(
-            spec,
-            network=relay_policy(
-                spec.network, self._settings.relay_hosts(), self._carrier.capabilities()
-            ),
-        )
-        carrier = await self._carrier.create_from_snapshot(snapshot_id, carrier_spec)
+        carrier = await self._carrier.create_from_snapshot(snapshot_id, self._carrier_spec(spec))
         try:
             return await self._open_channel(carrier)
         except BaseException:

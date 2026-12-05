@@ -198,6 +198,7 @@ async def test_bootstrap_exec_upload_download(
     # The relay host joined the allowlist, like the gateway host does.
     assert carrier.spec.network.mode == NetMode.DOCS_WHITELIST  # off: the relay and nothing else
     assert carrier.spec.network.allow_hosts == ("127.0.0.1",)
+    assert "/var/lib/envlink" in [declared.path for declared in carrier.spec.writable_paths]
     # The credentials reached only the agent directory, the token readable by its account alone.
     token_file = carrier._inner.root / AGENT_DIR.lstrip("/") / "token"
     assert token_file.stat().st_mode & 0o077 == 0  # owner only
