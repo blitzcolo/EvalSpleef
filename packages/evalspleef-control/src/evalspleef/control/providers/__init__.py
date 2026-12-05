@@ -9,6 +9,7 @@ stable values.
 """
 
 from .registry import (
+    EXEC_CHANNEL_GROUP,
     MODEL_PROVIDER_GROUP,
     RUNNER_GROUP,
     SANDBOX_PROVIDER_GROUP,
@@ -19,6 +20,7 @@ from .registry import (
 )
 
 __all__ = [
+    "EXEC_CHANNEL_GROUP",
     "MODEL_PROVIDER_GROUP",
     "RUNNER_GROUP",
     "SANDBOX_PROVIDER_GROUP",

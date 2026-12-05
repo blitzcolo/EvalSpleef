@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -14,6 +16,7 @@ from .errors import ConfigError
 
 __all__ = [
     "EgressProxyConfig",
+    "EnvlinkConfig",
     "GatewayConfig",
     "ModelAccountConfig",
     "ProvidersFileConfig",
@@ -41,6 +44,43 @@ class ModelAccountConfig(BaseModel):
         return value
 
 
+class EnvlinkConfig(BaseModel):
+    """The ``envlink`` section: relays, pinned roots and the token signing key (FR-SBX-12).
+
+    ``signing_key_ref`` is a SecretRef the control plane resolves to a PKCS#8 PEM Ed25519 key;
+    the key itself never appears in this file.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    relays: list[str] = Field(min_length=1)
+    ca_file: str
+    ca_file_backup: str | None = None
+    signing_key_ref: str
+    kid: str = "k1"
+    agent_binaries: str
+    grace_s: float = Field(default=600, gt=0)
+    autostart: bool = False
+    agent_dir: str = "/var/lib/envlink"
+    agent_user: str = "root"
+    attach_timeout_s: float = Field(default=120, gt=0)
+
+    @field_validator("relays")
+    @classmethod
+    def _relay_urls(cls, value: list[str]) -> list[str]:
+        for url in value:
+            if urlsplit(url).scheme != "wss" or not urlsplit(url).hostname:
+                raise ValueError(f"envlink relay must be a wss URL with a host: {url!r}")
+        return value
+
+    @field_validator("signing_key_ref")
+    @classmethod
+    def _signing_ref_scheme(cls, value: str) -> str:
+        if not value.startswith(("vault://", "env://", "file://")):
+            raise ValueError(f"signing_key_ref must be a SecretRef string, got {value!r}")
+        return value
+
+
 class SandboxInstanceConfig(BaseModel):
     """One configured instance of a sandbox adapter (FR-ABS-02: multiple instances per adapter)."""
 
@@ -50,6 +90,10 @@ class SandboxInstanceConfig(BaseModel):
     config: dict[str, object] = Field(default_factory=dict)
     limits: dict[str, object] = Field(default_factory=dict)
     egress_proxy: str | None = None
+    exec_channel: Literal["native", "relay"] = "native"
+    """``relay`` routes exec/upload/download through envlink; the carrier keeps lifecycle."""
+    agent_autostart: bool | None = None
+    """Whether this instance's template already starts env-agent; default: the envlink section."""
 
 
 class RouteWhen(BaseModel):
@@ -120,6 +164,21 @@ class ProvidersFileConfig(BaseModel):
     routes: list[RouteEntry] = Field(default_factory=list)
     egress_proxies: dict[str, EgressProxyConfig] = Field(default_factory=dict)
     gateway: GatewayConfig | None = None
+    envlink: EnvlinkConfig | None = None
+
+    @model_validator(mode="after")
+    def _relay_channel_is_configured(self) -> ProvidersFileConfig:
+        relayed = [
+            name
+            for name, instance in self.sandbox_instances.items()
+            if instance.exec_channel == "relay"
+        ]
+        if relayed and self.envlink is None:
+            raise ValueError(
+                f"sandbox instances {relayed} set exec_channel: relay but the file has no "
+                "top-level envlink section"
+            )
+        return self
 
 
 def load_providers(path: str | Path) -> ProvidersFileConfig:

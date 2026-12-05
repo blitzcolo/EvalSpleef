@@ -13,6 +13,9 @@ dependencies = [
     "cryptography>=42",
 ]
 
+[project.entry-points."evalspleef.exec_channels"]
+relay = "evalspleef.envlink.channel:RelayChannelProvider"
+
 [tool.uv.sources]
 evalspleef-spi = { workspace = true }
 

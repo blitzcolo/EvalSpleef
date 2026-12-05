@@ -23,6 +23,7 @@ from evalspleef.spi.sandbox import SandboxCapabilities, SandboxProvider, Sandbox
 from evalspleef.spi.secrets import SecretResolver
 
 __all__ = [
+    "EXEC_CHANNEL_GROUP",
     "MODEL_PROVIDER_GROUP",
     "RUNNER_GROUP",
     "SANDBOX_PROVIDER_GROUP",
@@ -36,6 +37,9 @@ __all__ = [
 SANDBOX_PROVIDER_GROUP = "evalspleef.sandbox_providers"
 MODEL_PROVIDER_GROUP = "evalspleef.model_providers"
 RUNNER_GROUP = "evalspleef.runners"
+#: Exec-channel wrappers (``exec_channel: relay``), discovered like adapters so the control
+#: plane never imports the envlink SDK statically.
+EXEC_CHANNEL_GROUP = "evalspleef.exec_channels"
 
 #: Callable returning the entry points of one group; injectable for tests.
 EntryPointSource = Callable[[str], Iterable[EntryPoint]]
@@ -93,6 +97,7 @@ class ProviderRegistry:
         self._sandbox_adapters = self._load_adapters(entry_point_source, SANDBOX_PROVIDER_GROUP)
         self._model_adapters = self._load_adapters(entry_point_source, MODEL_PROVIDER_GROUP)
         self._runner_adapters = self._load_adapters(entry_point_source, RUNNER_GROUP)
+        self._channel_adapters = self._load_adapters(entry_point_source, EXEC_CHANNEL_GROUP)
 
         self._sandbox_instances: dict[str, SandboxProvider] = {
             name: self._instantiate_sandbox(name, instance)
@@ -124,9 +129,35 @@ class ProviderRegistry:
         provider: SandboxProvider = adapter_cls(
             instance=name, config=dict(cfg.config), secrets=self._secrets
         )
+        if cfg.exec_channel != "native":
+            provider = self._wrap_exec_channel(name, cfg, provider)
         # Always traced (NFR-10): spans are a no-op until an SDK provider is installed, and
         # wrapping unconditionally keeps the real wrapper chain under every e2e run.
         return traced_provider(provider)
+
+    def _wrap_exec_channel(
+        self, name: str, cfg: SandboxInstanceConfig, carrier: SandboxProvider
+    ) -> SandboxProvider:
+        """Wrap the carrier with the configured exec channel (FR-SBX-12, TECH-DESIGN 7.8)."""
+        channel_cls = self._channel_adapters.get(cfg.exec_channel)
+        if channel_cls is None:
+            raise ProviderNotFoundError(
+                f"instance {name!r} sets exec_channel: {cfg.exec_channel} but no entry point "
+                f"of group {EXEC_CHANNEL_GROUP!r} provides it; is evalspleef-envlink installed?"
+            )
+        envlink = self._config.envlink
+        if envlink is None:
+            raise RouteError(
+                f"instance {name!r} sets exec_channel: {cfg.exec_channel} without an envlink "
+                "section in providers.yaml"
+            )
+        config: dict[str, Any] = envlink.model_dump()
+        if cfg.agent_autostart is not None:
+            config["autostart"] = cfg.agent_autostart
+        wrapped: SandboxProvider = channel_cls(
+            instance=name, carrier=carrier, config=config, secrets=self._secrets
+        )
+        return wrapped
 
     def _instantiate_model_account(self, name: str) -> ModelEndpointProvider:
         account = self._config.model_accounts[name]
