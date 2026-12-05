@@ -245,6 +245,8 @@ async def _committed(inbox: Inbox, rid: str) -> Literal["done", "reset", "reopen
                 return "reset"
             case PathReset():
                 continue  # the commit is replayed on the new path
+            case Control(header=header) if header.get("k") == "fput.r":
+                continue  # a begin re-sent across a path switch is answered twice
             case Control():
                 try:
                     header = answer_control(item, kind="fput.done", rid=rid)
@@ -268,6 +270,8 @@ async def _aborted(inbox: Inbox, rid: str) -> None:
         match item:
             case PathReset():
                 continue
+            case Control(header=header) if header.get("k") == "fput.r":
+                continue  # a begin re-sent across a path switch is answered twice
             case Control():
                 header = answer_control(item, kind="fput.done", rid=rid)
                 if flag(header, "ok"):

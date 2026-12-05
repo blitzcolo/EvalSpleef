@@ -83,6 +83,7 @@ class FakeEnvAgent:
         self.resumed_log: list[Header] = []
         self.watch = Watch()
         self.drop_after_bytes: int | None = None
+        self.restart_after_bytes: int | None = None
         self.state_rev_delta = 0
         self.fget_hash_override: str | None = None
         self.read_hook: ReadHook | None = None
@@ -442,6 +443,9 @@ class FakeEnvAgent:
         if self.drop_after_bytes is not None and len(upload.data) >= self.drop_after_bytes:
             self.drop_after_bytes = None
             await self.drop()
+        if self.restart_after_bytes is not None and len(upload.data) >= self.restart_after_bytes:
+            self.restart_after_bytes = None
+            await self.restart()
 
     async def _fput_commit(self, ws: ClientWebSocketResponse, header: Header) -> None:
         rid = str(header["rid"])

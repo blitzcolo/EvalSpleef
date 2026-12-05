@@ -44,6 +44,17 @@ async def test_write_resumes_from_the_bytes_on_disk(harness, tmp_path: Path) -> 
     assert (tmp_path / "guest" / "workspace" / "a.bin").read_bytes() == PAYLOAD
 
 
+async def test_write_resumes_across_an_agent_restart(harness, tmp_path: Path) -> None:
+    # Large enough that the client is still sending data when the new process takes over.
+    payload = PAYLOAD * 256
+    client, agent = await harness.connected(root=guest_root(tmp_path))
+    agent.restart_after_bytes = 20000
+    await asyncio.wait_for(client.write_file("r-1", "/workspace/a.bin", payload), TIMEOUT)
+    assert bytes(agent.uploads["r-1"].data) == payload
+    assert agent.resumed_log[-1]["reset"] is True
+    assert (tmp_path / "guest" / "workspace" / "a.bin").read_bytes() == payload
+
+
 async def test_a_foreign_temporary_prefix_is_aborted_and_restarted(harness, tmp_path: Path) -> None:
     from envlink_fakes_agent import Upload
     from envlink_fakes_support import sha256
