@@ -420,7 +420,8 @@ Writes to `meta/` go to a temporary file in the same directory, fsync, then rena
 `incarnation = hex(sha256(boot_id || "/" || vm_generation_id || "/" || nonce))`, where `boot_id`
 is `/proc/sys/kernel/random/boot_id` followed by `/` and the start time of PID 1 (`/proc/1/stat`
 field 22) on Linux, so a restarted container that shares the host kernel's `boot_id` is still a new
-generation (the boot time elsewhere), `vm_generation_id` is
+generation; on Windows it is `SYSTEM_TIMEOFDAY_INFORMATION.BootTime - BootTimeBias` in 100 ns
+units (the boot time elsewhere). `vm_generation_id` is
 empty when the platform does not provide one, and `nonce` is a random value stored in
 `meta/session.json` and created when absent. When E starts and the stored incarnation differs from
 the computed one, E clears the state directory: a new generation never inherits old state.
@@ -452,6 +453,37 @@ On start, E reads every job record. Jobs with a start marker, no end record and 
 take are marked `unknown`. Jobs whose end record has `event_acked: false` are re-sent after the
 next reset. E sets `event_acked` when C acknowledges the control frame that carried the final
 event.
+
+### 6.5 Windows
+
+The same rules hold on Windows; only the mechanisms differ.
+
+- E runs as a Windows service under LocalSystem, auto start; `env-agent service install` makes the
+  service manager restart E 5 s after a failure, three times within a 24 h reset period, also when
+  E stops with an error. Its token, the run-as password file and the state directory carry a protected
+  DACL granting only SYSTEM and Administrators (state directory: also E's own account).
+- A `LockFileEx` lock does not follow an inherited handle, so on Windows the job lock is
+  `meta/jobs/<rid>.lock` opened with no sharing: while the shim holds its handle no other open
+  succeeds, which gives the lock the shim's lifetime as flock does on Linux. The shim receives that
+  handle and the status pipe as listed inherited handles named by `--lock-handle` and
+  `--status-handle`, clears their inherit flags, and creates the command with a handle list of its
+  three standard handles only.
+- Each job runs in its own Job Object, created suspended, assigned, then resumed. The Job Object
+  does not kill on close, so background processes outlive the main process and the shim, as
+  `setsid` does on Linux. `timeout_s` terminates the whole job; a reclaim closes the shim's log
+  files and kills nothing, as on Linux.
+- `argv` is quoted with the standard Windows rules; `shell` runs as
+  `%SystemRoot%\System32\cmd.exe /d /s /c <shell>`; the default working directory is the system
+  drive root.
+  A bare `argv[0]` is looked up on the command's own `PATH` with `PATHEXT`.
+- The command's environment is the run-as account's default environment block (its profile
+  loaded) plus the request's `env`, never E's own environment.
+- Commands run as the run-as account (`ENVLINK_RUN_AS`), logged on with the password E keeps in
+  `ENVLINK_RUN_AS_PASSWORD_FILE`; `env-agent account ensure` creates that standard local account
+  with a random password. A start that cannot switch accounts fails (exit 127), never runs as E.
+- Files E writes for a session get an access entry for the
+  run-as account; a rename into place retries while the target is held open and then fails with
+  `target_busy`.
 
 ## 7. What the SDK reports to its caller
 
@@ -486,6 +518,6 @@ event.
 
 ## 9. Not in version 1
 
-Direct-connection upgrade, the signed entry manifest, the PTY stream, GUI actions, the Windows
-service and session helper, the container sidecar mode, and exchanging the registration token for
+Direct-connection upgrade, the signed entry manifest, the PTY stream, GUI actions and the Windows
+session helper for GUI tasks, the container sidecar mode, and exchanging the registration token for
 a separate session credential. Frame types for PTY are reserved (`pty.*`).

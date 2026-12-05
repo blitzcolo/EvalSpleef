@@ -22,9 +22,10 @@ This module is the relay and the env-agent. The Python SDK lives in
 | `internal/jobs` | job table, WAL intent, shim lock, head/ring logs, the shim itself, reclamation |
 | `internal/state` | state directory, incarnation, atomic fsync+rename writes, the 16 MiB meta reserve |
 | `internal/sysclock` | suspend-aware clock, wall-jump detection, trusted lower bound of time |
+| `internal/winacl` | Windows only: protected DACLs for state and secrets, grants for the run-as account |
 | `internal/client` | a Go test client (the C side) used by the end-to-end tests |
 | `cmd/envlink-relay` | relay binary |
-| `cmd/env-agent` | env-agent binary, including the `shim` subcommand |
+| `cmd/env-agent` | env-agent binary, including the `shim` subcommand and, on Windows, `service` and `account` |
 | `cmd/envlink-dev` | dev credentials: CA, relay leaf with SANs, Ed25519 keys, env/client tokens |
 
 ## Build
@@ -36,6 +37,7 @@ cd envlink
 CGO_ENABLED=0 go build ./cmd/...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o env-agent.exe ./cmd/env-agent
 ```
 
 Images (linux/amd64 and linux/arm64 through `--platform`):
@@ -83,7 +85,9 @@ env-agent \
 
 Environment equivalents: `ENVLINK_RELAYS` (comma separated), `ENVLINK_CA_FILE`,
 `ENVLINK_BACKUP_CA_FILE` (optional offline backup root), `ENVLINK_ENV_ID`,
-`ENVLINK_STATE_DIR`, `ENVLINK_TOKEN_FILE` (preferred) or `ENVLINK_TOKEN`.
+`ENVLINK_STATE_DIR`, `ENVLINK_TOKEN_FILE` (preferred) or `ENVLINK_TOKEN`, `ENVLINK_RUN_AS`
+(`-run-as`) and, on Windows, `ENVLINK_RUN_AS_PASSWORD_FILE` (`-run-as-password-file`).
+`-log-file` sends diagnostics to a file instead of stderr.
 `HTTPS_PROXY`/`https_proxy` (and `NO_PROXY`) are honoured with a CONNECT tunnel: the proxy's
 own TLS uses system roots, the tunnelled relay session uses only the pinned roots.
 
@@ -91,6 +95,39 @@ The token is read once at start and every `ENVLINK_*` variable is then removed f
 agent's own environment. User commands get an environment built from scratch (PATH, HOME,
 LANG, TERM, USER for the run-as account, plus exactly the request's `env` object), so no
 `ENVLINK_*` value can leak into a job. State directory files are 0600, directories 0700.
+
+### Windows
+
+Production runs env-agent as a LocalSystem service. As Administrator:
+
+```powershell
+env-agent.exe account ensure --name envlink-run --password-file C:\ProgramData\envlink\run.pw
+env-agent.exe service install -name envlink-agent -relays wss://relay.example:8443 `
+  -ca C:\ProgramData\envlink\ca.pem -env-id env-7 -state C:\ProgramData\envlink\state `
+  -token-file C:\ProgramData\envlink\env.token `
+  -run-as envlink-run -run-as-password-file C:\ProgramData\envlink\run.pw
+env-agent.exe service uninstall -name envlink-agent
+env-agent.exe account remove --name envlink-run
+```
+
+`account ensure` creates (or keeps) a local standard user in Users only, with a random password
+written to a file readable by SYSTEM and Administrators only; it is idempotent. `account remove`
+deletes the account's profile (directory and ProfileList entry) and then the account, and also
+removes profiles an already deleted account left behind; a profile that is still loaded makes it
+fail with a message and keeps the account. `service install`
+gives the token, CA, password and log files and the state directory a protected DACL (SYSTEM and
+Administrators; the agent re-applies it whenever it opens `-log-file`), registers an auto-start service whose arguments reference those files (the
+token is never embedded), sets restart-on-failure, starts it and returns once it runs; it
+replaces the configuration of an existing service of that name.
+
+Each job runs in its own Job Object without kill-on-close: background processes outlive the
+main process and the shim, and `timeout_s` terminates the whole tree. The shim logs the run-as
+account on (interactive logon, its profile loaded) and builds the command's environment from that
+account's environment block plus the request's `env`; if the logon fails, the job fails with exit
+127 instead of running as SYSTEM. `shell` runs under `cmd.exe /d /s /c`. An agent started from
+an OpenSSH session sits in the session's kill-on-close job; it starts its shims with
+`CREATE_BREAKAWAY_FROM_JOB` when that job allows it, but jobs only outlive the session reliably
+under the service.
 
 ## Test
 
@@ -108,11 +145,25 @@ shim mid-job, `timeout_s`, background-process draining and log reclamation. `int
 runs a real relay, a real agent and a Go test client over TLS on loopback, kills the relay
 mid-transfer and checks the hash and the exactly-once property.
 
+Windows tests build on any host and run on a Windows machine without Go:
+
+```sh
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -o jobs.test.exe ./internal/jobs   # and so on
+```
+
+Run them there with `-test.v`. The frame tests read `../../spec/vectors`. The run-as tests need
+a local standard account (`env-agent account ensure`) named by `ENVLINK_TEST_RUN_AS` and
+`ENVLINK_TEST_RUN_AS_PASSWORD_FILE`. The service test in `internal/e2e` installs the real
+binary as the service `envlink-agent-test` and needs `ENVLINK_TEST_SERVICE=1` and
+`ENVLINK_TEST_AGENT_EXE`; it also needs the run-as variables, because only a LocalSystem
+process can create a process for another account.
+
 ## Version 1 limits
 
-- Linux is the supported target. Darwin works for development and tests. On Windows the code
-  compiles, but the shim refuses to run: Job Object handling and boot identification are not
-  implemented, so `exec` fails loudly there instead of running without its guarantees.
+- Linux and Windows (amd64, verified on Windows Server 2025) are supported targets. Darwin works
+  for development and tests.
+- On Windows the VM generation id is empty: there is no documented user-mode interface to it.
+  The Windows session helper for GUI tasks and self-update are not implemented.
 - `pty.*` frames are reserved and answered with `unknown_kind`.
 - The registration token is the session credential; a separate session credential is not
   implemented (section 9).
