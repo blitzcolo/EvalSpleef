@@ -37,12 +37,13 @@ func shimHelper(args []string) int {
 	fs := flag.NewFlagSet("shim", flag.ExitOnError)
 	dir := fs.String("state", "", "state directory")
 	rid := fs.String("rid", "", "request id")
+	runAs := fs.String("run-as", "", "account user commands run as")
 	_ = fs.Parse(args)
 	st, err := state.OpenExisting(*dir)
 	if err != nil {
 		return 70
 	}
-	return jobs.RunShim(jobs.ShimOptions{Store: st, Rid: *rid, LockFD: 3, StatusFD: 4})
+	return jobs.RunShim(jobs.ShimOptions{Store: st, Rid: *rid, RunAs: *runAs, LockFD: 3, StatusFD: 4})
 }
 
 type world struct {
