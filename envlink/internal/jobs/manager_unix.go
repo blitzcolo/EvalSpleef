@@ -54,7 +54,16 @@ func (m *Manager) watchLaunched(rid string, status *os.File) {
 		_ = m.finalizeLocked(rec)
 		return
 	}
-	// The shim died: either before its start marker (safe to start again) or after it.
+	// This agent launched the shim and is still alive, so a shim gone without its start marker
+	// failed by itself (it cannot start); starting it again would loop forever.
+	if !rec.Started {
+		m.Logf("shim for %s exited before its start marker", rid)
+		if err := m.markUnknownLocked(rec); err != nil {
+			m.Logf("mark %s unknown: %v", rid, err)
+		}
+		return
+	}
+	// The shim died after its start marker: the reconcile rules report it unknown.
 	if err := m.reconcileLocked(rec); err != nil {
 		m.Logf("reconcile after shim exit %s: %v", rid, err)
 	}

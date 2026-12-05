@@ -234,6 +234,17 @@ func TestExecStartsWhenNoStartMarker(t *testing.T) {
 	}
 }
 
+// TestShimThatCannotStartIsReportedUnknown: a shim that exits before its start marker while
+// the agent is alive failed by itself; it is reported unknown instead of being restarted forever.
+func TestShimThatCannotStartIsReportedUnknown(t *testing.T) {
+	m, cap := testManager(t)
+	m.ShimPath = "/usr/bin/false"
+	if err := m.Exec(context.Background(), ExecRequest{Rid: "r-nostart", Shell: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	cap.waitJob(t, "r-nostart", "unknown")
+}
+
 // TestExecUnknownWhenShimDied covers a start marker with no end record and a free lock.
 func TestExecUnknownWhenShimDied(t *testing.T) {
 	m, cap := testManager(t)
