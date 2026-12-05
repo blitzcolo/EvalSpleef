@@ -56,6 +56,7 @@ type Server struct {
 	conns   map[*hop.Conn]struct{}
 	regMu   [64]sync.Mutex // registration of one env_id is serialised by its stripe
 	nextID  atomic.Int64
+	widen   hop.Widen // pong windows per env_id and client_instance
 }
 
 type envConn struct {
@@ -193,24 +194,30 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, role token.Sub) {
 			reject(c, "forbidden", "token does not name this env_id")
 			return
 		}
+		peer := "env/" + envID
+		c.SetLiveness(s.widen.For(peer, s.cfg.Hop.Liveness))
 		ec := &envConn{c: c, envID: envID, instance: inst, connSeq: connSeq, errs: newErrLimiter()}
 		if !s.registerEnv(ec) {
 			return
 		}
 		s.envLoop(r.Context(), ec)
 		s.dropEnv(ec)
+		s.widen.Ended(peer, c.Err())
 	case token.SubClient:
 		inst := h.Str("client_instance")
 		if inst == "" {
 			reject(c, "bad_frame", "client_instance missing")
 			return
 		}
+		peer := "client/" + inst
+		c.SetLiveness(s.widen.For(peer, s.cfg.Hop.Liveness))
 		cc := &clientConn{c: c, instance: inst, connSeq: connSeq, claims: claims, subs: map[string]*sub{}, errs: newErrLimiter()}
 		if !s.registerClient(cc) {
 			return
 		}
 		s.clientLoop(r.Context(), cc)
 		s.dropClient(cc)
+		s.widen.Ended(peer, c.Err())
 	}
 }
 

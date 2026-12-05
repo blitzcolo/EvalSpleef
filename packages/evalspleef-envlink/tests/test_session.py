@@ -12,6 +12,7 @@ from envlink_fakes_agent import Job
 from evalspleef.envlink import SessionLost
 from evalspleef.envlink.ctl import ControlFlow
 from evalspleef.envlink.link import attempt_budget
+from evalspleef.envlink.liveness import MAX_PONG_TIMEOUT_S, PONG_TIMEOUT_S, widened
 from evalspleef.envlink.sender import Sender
 from evalspleef.envlink.session import handshake_timeout
 from evalspleef.spi.errors import SandboxLost
@@ -235,3 +236,10 @@ def test_the_handshake_budget_doubles_after_each_timeout_up_to_120_s() -> None:
     assert [handshake_timeout(20.0, n) for n in range(5)] == [20.0, 40.0, 80.0, 120.0, 120.0]
     assert handshake_timeout(20.0, 10_000) == 120.0
     assert handshake_timeout(300.0, 3) == 300.0  # a configured budget above the cap is kept
+
+
+def test_a_hop_declared_dead_widens_the_next_pong_window() -> None:
+    assert widened(PONG_TIMEOUT_S, declared_dead=True) == 4 * PONG_TIMEOUT_S
+    assert widened(4 * PONG_TIMEOUT_S, declared_dead=True) == MAX_PONG_TIMEOUT_S
+    assert widened(MAX_PONG_TIMEOUT_S, declared_dead=True) == MAX_PONG_TIMEOUT_S
+    assert widened(MAX_PONG_TIMEOUT_S, declared_dead=False) == PONG_TIMEOUT_S

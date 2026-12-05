@@ -48,6 +48,7 @@ type Dialer struct {
 	ProxyFunc func(*url.URL) (*url.URL, error)
 	Logf      func(string, ...any)
 	HopOpts   hop.Options
+	Widen     hop.Widen // pong windows per relay URL
 
 	connSeq atomic.Int64
 }
@@ -185,7 +186,9 @@ func (d *Dialer) Dial(ctx context.Context, relay *url.URL) (*hop.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: websocket: %w", err)
 	}
-	hc := hop.New(ws, d.HopOpts)
+	opts := d.HopOpts
+	opts.Liveness = d.Widen.For(relay.String(), d.HopOpts.Liveness)
+	hc := hop.New(ws, opts)
 	tok, err := d.Token()
 	if err != nil {
 		hc.Close(websocket.StatusInternalError, "token")

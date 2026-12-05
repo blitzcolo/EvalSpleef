@@ -16,10 +16,26 @@ from .frames import encode
 IDLE_PING_S = 10.0
 PONG_TIMEOUT_S = 5.0
 FAILURES_TO_DECLARE_DEAD = 3
+MAX_PONG_TIMEOUT_S = 40.0
+
+
+def widened(pong_timeout_s: float, declared_dead: bool) -> float:
+    """The pong window for the next hop to the same relay (spec 4.5).
+
+    TCP retransmission backoff keeps a live peer on a lossy path silent far longer than the
+    default window, so a hop declared dead makes the next one wait four times longer, up to
+    40 s; a hop that ended any other way returns to the default.
+    """
+    if not declared_dead:
+        return PONG_TIMEOUT_S
+    return min(4 * pong_timeout_s, MAX_PONG_TIMEOUT_S)
 
 
 async def liveness(
-    ws: ClientWebSocketResponse, clock: Clock, last_recv: Callable[[], float]
+    ws: ClientWebSocketResponse,
+    clock: Clock,
+    last_recv: Callable[[], float],
+    pong_timeout_s: float = PONG_TIMEOUT_S,
 ) -> None:
     failures = 0
     ping = 0
@@ -30,8 +46,8 @@ async def liveness(
             continue
         ping += 1
         await ws.send_bytes(encode({"t": "ping", "n": ping}))
-        await clock.sleep(PONG_TIMEOUT_S)
-        if clock.now() - last_recv() < PONG_TIMEOUT_S:
+        await clock.sleep(pong_timeout_s)
+        if clock.now() - last_recv() < pong_timeout_s:
             failures = 0
             continue
         failures += 1

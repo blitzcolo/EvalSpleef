@@ -177,7 +177,10 @@ goes away and `online: true` when one registers; it sends E `{"t": "peer", "sub_
 - Any received byte counts as life. An endpoint that has received nothing for 10 s sends
   `{"t": "ping", "n": <counter>}`; the peer answers `{"t": "pong", "n": <same>}`. No byte within
   5 s of a ping is one failure; three consecutive failures declare the hop dead. Both sides use a
-  clock that counts suspension. After a detected wall-clock jump or resume from sleep an endpoint
+  clock that counts suspension. On a lossy path TCP retransmission backoff keeps a live peer silent
+  far longer than that, so after a hop to a peer was declared dead the next hop to the same peer
+  (R: the same `env_id` or `client_instance`; E and C: the same relay) waits four times longer for
+  a pong, up to 40 s; a hop that ends any other way returns the peer to 5 s. After a detected wall-clock jump or resume from sleep an endpoint
   reconnects at once.
 - R keeps a 1 MiB write buffer per connection. When a destination is above it, R stops reading
   from the source until the destination drains. Endpoints keep their socket send buffer around
@@ -466,7 +469,7 @@ event.
 | frame limit, end-to-end frame limit | 32768, 32000 bytes |
 | header limit | 4096 bytes |
 | socket send buffer | about 128 KiB |
-| idle ping, pong timeout, failures to declare dead | 10 s, 5 s, 3 |
+| idle ping, pong timeout, failures to declare dead | 10 s, 5 s (four times longer per liveness death of the previous hop to that peer, at most 40 s), 3 |
 | attempt budget | 6 s, doubling after each failed round, 30 s at most |
 | backoff | 0.5 s doubling to 30 s, full jitter, only after a full round |
 | R wait for TLS, upgrade and `hello` | 30 s |

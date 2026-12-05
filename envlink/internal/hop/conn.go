@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,11 +35,10 @@ var ErrClosed = errors.New("hop: closed")
 
 // Options configures a Conn.
 type Options struct {
-	Liveness     Liveness
-	Clock        Clock
-	TickEvery    time.Duration // how often liveness is evaluated
-	WriteLimit   int           // queued bytes above which SendWait blocks
-	WriteTimeout time.Duration // a single WebSocket write
+	Liveness   Liveness
+	Clock      Clock
+	TickEvery  time.Duration // how often liveness is evaluated
+	WriteLimit int           // queued bytes above which SendWait blocks
 }
 
 func (o *Options) fill() {
@@ -54,9 +54,6 @@ func (o *Options) fill() {
 	}
 	if o.WriteLimit == 0 {
 		o.WriteLimit = 1 << 20
-	}
-	if o.WriteTimeout == 0 {
-		o.WriteTimeout = 30 * time.Second
 	}
 }
 
@@ -89,6 +86,14 @@ func New(ws *websocket.Conn, opts Options) *Conn {
 	go c.writeLoop()
 	go c.liveLoop()
 	return c
+}
+
+// SetLiveness replaces the liveness parameters, for a relay that learns who the peer is from
+// its hello.
+func (c *Conn) SetLiveness(l Liveness) {
+	c.trMu.Lock()
+	c.tr.cfg = l
+	c.trMu.Unlock()
 }
 
 // Done is closed when the connection ends.
@@ -192,9 +197,9 @@ func (c *Conn) writeLoop() {
 		if !ok {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), c.opts.WriteTimeout)
-		err := c.ws.Write(ctx, websocket.MessageBinary, b)
-		cancel()
+		// No deadline: on a slow path one frame can take longer than any fixed bound to write.
+		// A dead peer is found by liveness, whose close unblocks this write.
+		err := c.ws.Write(context.Background(), websocket.MessageBinary, b)
 		c.dequeued(len(b))
 		if err != nil {
 			c.fail(fmt.Errorf("hop: write: %w", err), websocket.StatusGoingAway, "write failed")
@@ -215,12 +220,38 @@ func (c *Conn) liveLoop() {
 			r := c.tr.tick(c.opts.Clock())
 			c.trMu.Unlock()
 			if r.dead {
-				c.fail(errors.New("hop: peer silent, declared dead"), websocket.StatusGoingAway, "dead")
+				c.fail(ErrDead, websocket.StatusGoingAway, "dead")
 				return
 			}
 			if r.ping {
 				_ = c.SendFrame(PrioHop, frame.Header{"t": "ping", "n": r.n}, nil)
 			}
+		}
+	}
+}
+
+// readMessage is websocket.Conn.Read with liveness fed per chunk: on a slow path a 32 KB frame
+// takes longer to arrive than the pong window, and every byte of it is a sign of life (spec 4.5).
+func (c *Conn) readMessage(ctx context.Context) (websocket.MessageType, []byte, error) {
+	typ, r, err := c.ws.Reader(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	var b []byte
+	chunk := make([]byte, 4096)
+	for {
+		n, err := r.Read(chunk)
+		if n > 0 {
+			b = append(b, chunk[:n]...)
+			c.trMu.Lock()
+			c.tr.received(c.opts.Clock())
+			c.trMu.Unlock()
+		}
+		if errors.Is(err, io.EOF) {
+			return typ, b, nil
+		}
+		if err != nil {
+			return 0, nil, err
 		}
 	}
 }
@@ -269,7 +300,7 @@ func (e *ReadError) Unwrap() error { return e.Err }
 // Read returns the next frame that is not a ping or pong. Pings are answered here.
 func (c *Conn) Read(ctx context.Context) (frame.Frame, error) {
 	for {
-		typ, b, err := c.ws.Read(ctx)
+		typ, b, err := c.readMessage(ctx)
 		if err != nil {
 			code := ""
 			if errors.Is(err, websocket.ErrMessageTooBig) {

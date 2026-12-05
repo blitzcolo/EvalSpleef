@@ -223,6 +223,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		failed, round = 0, 0
 		p := &path{c: conn, relayURL: relays[0].String()}
 		err = a.servePath(ctx, p)
+		a.dialer.Widen.Ended(p.relayURL, conn.Err())
 		conn.Close(websocket.StatusGoingAway, "reconnect")
 		a.mu.Lock()
 		if a.active == p {

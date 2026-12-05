@@ -22,7 +22,7 @@ from aiohttp import ClientWebSocketResponse, WSMsgType
 from .clock import Clock
 from .errors import FrameError, SessionLost
 from .frames import FRAME_MAX, Header, decode, encode
-from .liveness import liveness
+from .liveness import PONG_TIMEOUT_S, liveness, widened
 
 ATTEMPT_BUDGET_S = 6.0
 ATTEMPT_BUDGET_MAX_S = 30.0
@@ -104,6 +104,7 @@ class RelayLink:
         self._closed = asyncio.Event()
         self._ws: ClientWebSocketResponse | None = None
         self._last_recv = 0.0
+        self.pong_timeout_s = PONG_TIMEOUT_S
 
     def start(self) -> None:
         self.task = asyncio.create_task(self._run(), name=f"envlink relay {self.url}")
@@ -154,10 +155,14 @@ class RelayLink:
     async def _serve(self, ws: ClientWebSocketResponse) -> None:
         """Read until the connection or its liveness check ends, whichever comes first."""
         reading = asyncio.create_task(self._read(ws))
-        liveness_task = asyncio.create_task(liveness(ws, self._clock, lambda: self._last_recv))
+        liveness_task = asyncio.create_task(
+            liveness(ws, self._clock, lambda: self._last_recv, self.pong_timeout_s)
+        )
         done, pending = await asyncio.wait(
             {reading, liveness_task}, return_when=asyncio.FIRST_COMPLETED
         )
+        declared_dead = liveness_task in done and liveness_task.exception() is None
+        self.pong_timeout_s = widened(self.pong_timeout_s, declared_dead)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
