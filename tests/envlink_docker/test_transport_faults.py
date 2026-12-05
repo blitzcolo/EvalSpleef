@@ -108,7 +108,9 @@ async def test_transfers_survive_loss_and_delay(
     payload = os.urandom(LOSSY_SIZE)
     combined = "loss" in netem and "delay" in netem
     down_size = COMBINED_DOWN_SIZE if combined else LOSSY_SIZE
-    wait_s = 600 if combined else 300
+    # Each false liveness verdict on this path costs a reconnect of one to two minutes (Docker
+    # Desktop's userspace TCP proxy retransmits slowly under loss), and a run can see two or three.
+    wait_s = 900 if combined else 600
     await lane.off(box.sh, f"head -c {down_size} /dev/urandom > /work/c4-down.bin")
     expected_down = await _sha256_in(lane, box, "/work/c4-down.bin")
 
