@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
-	"syscall"
 )
 
 const (
@@ -78,12 +77,12 @@ func Open(opts Options) (*Store, error) {
 	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(opts.Dir, 0o700); err != nil {
+	if err := protectDir(opts.Dir); err != nil {
 		return nil, err
 	}
 	s := &Store{Dir: opts.Dir, Meta: filepath.Join(opts.Dir, "meta"), Logs: filepath.Join(opts.Dir, "logs")}
 	var stored Session
-	raw, err := os.ReadFile(s.sessionPath())
+	raw, err := readFile(s.sessionPath())
 	switch {
 	case err == nil:
 		if err := json.Unmarshal(raw, &stored); err != nil {
@@ -164,7 +163,7 @@ func (s *Store) layout() error {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
-		if err := os.Chmod(d, 0o700); err != nil {
+		if err := protectDir(d); err != nil {
 			return err
 		}
 	}
@@ -291,8 +290,8 @@ func (s *Store) saveLocked() error {
 	return AtomicWrite(s.sessionPath(), raw, 0o600)
 }
 
-// AtomicWrite writes a temporary file in the same directory, fsyncs, renames onto path and
-// fsyncs the directory.
+// AtomicWrite writes a temporary file in the same directory, fsyncs, and replaces path with it
+// durably (a directory fsync on Unix, a write-through rename on Windows).
 func AtomicWrite(path string, data []byte, perm fs.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".write-*")
@@ -316,15 +315,7 @@ func AtomicWrite(path string, data []byte, perm fs.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
-		return err
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return replaceFile(name, path)
 }
 
 // WriteJSON persists v atomically with 0600 permissions.
@@ -341,7 +332,7 @@ func WriteJSON(path string, v any) error {
 // never make a new command's intent unwritable.
 func (s *Store) WriteJSON(path string, v any) error {
 	err := WriteJSON(path, v)
-	if err == nil || !errors.Is(err, syscall.ENOSPC) {
+	if err == nil || !diskFull(err) {
 		return err
 	}
 	if rerr := s.Release(); rerr != nil {
@@ -352,7 +343,7 @@ func (s *Store) WriteJSON(path string, v any) error {
 
 // ReadJSON decodes a JSON file; a missing file returns fs.ErrNotExist.
 func ReadJSON(path string, v any) error {
-	raw, err := os.ReadFile(path)
+	raw, err := readFile(path)
 	if err != nil {
 		return err
 	}

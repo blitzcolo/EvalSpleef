@@ -89,14 +89,7 @@ func TestReserveAndPermissions(t *testing.T) {
 	if err != nil || st.Size() != MetaReserve {
 		t.Fatalf("reserve %v %v", st, err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("state dir mode %v", info.Mode())
-	}
-	sess, err := os.Stat(s.sessionPath())
-	if err != nil || sess.Mode().Perm() != 0o600 {
-		t.Fatalf("session.json mode %v", sess.Mode())
-	}
+	assertPrivate(t, dir, s.sessionPath())
 	if err := s.Release(); err != nil {
 		t.Fatal(err)
 	}
