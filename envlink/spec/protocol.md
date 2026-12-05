@@ -58,7 +58,7 @@ env-agent. MUST, MUST NOT and MAY are used as in RFC 2119.
 | --- | --- | --- | --- |
 | `env_id` | control plane, at sandbox creation | the environment | relay routing key |
 | `agent_instance` | E, random 128-bit hex at process start | one E process | relay tells a reconnect from a clone; triggers control-flow reset |
-| `client_instance` | C, random 128-bit hex at process start | one SDK process | relay tells a reconnect from another client |
+| `client_instance` | C, random 128-bit hex per SDK client object | one environment session of one SDK process | relay tells a reconnect from another client |
 | `conn_seq` | each endpoint, +1 per connection attempt of the same instance | one instance | relay drops older connections and late registrations |
 | `incarnation` | E, at start (section 6.2) | one generation of environment state | detects reboot, snapshot restore, lost state |
 | `session_id` | the scheduler, before the first attach | one evaluation run | resumption context, persisted by E |
@@ -198,6 +198,8 @@ connection gets `{"t": "error", "code": "env_offline", "env_id": "..."}` and is 
   winner sends `hello`.
 - E holds an ordered relay list and connects to one at a time. C connects to every relay it is
   configured with and subscribes on each; frames from an env arrive on whichever relay holds it.
+- C sends end-to-end frames only on the path whose handshake completed; frames still arriving on
+  any other relay connection after a handshake elsewhere are dropped.
 - A failed relay moves to the end of the current round without waiting. Only after a whole round
   fails does the endpoint back off: 0.5 s, doubling, capped at 30 s, with full jitter.
 
@@ -251,7 +253,8 @@ was not acknowledged (section 6.4).
 ### 5.3 Control frames
 
 `{"t": "ctl", "seq": 18, "ack": 22, "k": "<kind>", ...}`; `{"t": "ack", "ack": 22}` acknowledges
-without a payload. `seq` starts at 1 after a reset and increases by one per frame. `ack` is
+without a payload. The standalone `ack` carries neither `seq` nor `state_rev`; a receiver sends it after
+each delivered `ctl` frame, so the sender's replay buffer drains without waiting for traffic the other way. `seq` starts at 1 after a reset and increases by one per frame. `ack` is
 cumulative: the highest `seq` received in order. Receivers deliver strictly in `seq` order,
 drop duplicates and hold nothing beyond a gap (the sender replays). An `ack` that moves
 backwards voids the session.
@@ -273,8 +276,8 @@ Kinds, E to C:
 
 | `k` | Fields |
 | --- | --- |
-| `job` | `rid`, `state` (`accepted`, `running`, `exited`, `unknown`, `reclaimed`), `exit_code`, `duration_s`, `end_off` (`{"out": n, "err": n}`), `truncated` (bool), `state_rev` |
-| `fstat.r` | `rid`, `exists`, `size`, `sha256` (omitted for directories) |
+| `job` | `rid`, `state` (`accepted`, `running`, `exited`, `unknown`, `reclaimed`), `exit_code`, `duration_s`, `end_off` (`{"out": n, "err": n}`), `truncated` (bool), `timed_out` (bool, true when `timeout_s` fired), `state_rev` |
+| `fstat.r` | `rid`, `exists`, `size`, `dir` (bool), `sha256` (omitted for directories) |
 | `fput.r` | `rid`, `have` (bytes already on disk in the temporary file), `prefix_sha256` (of those bytes) |
 | `fput.done` | `rid`, `ok`, `code`, `msg`, `state_rev` |
 | `error` | `rid` (optional), `code`, `msg` |
@@ -305,6 +308,16 @@ open (the shim keeps draining it, section 6.3).
 has persisted those results. E always keeps the log of the most recent finished job. Reading a
 reclaimed job's output returns a `data` frame with `reclaimed: true` and no payload.
 
+When a `read` names a running job and no bytes exist at `off` yet, E MAY hold the request up to 20 s
+until bytes arrive or the job ends, and then answers with an empty `data` frame at `off` if there
+is still nothing, so C never busy-polls.
+
+Commands run as the run-as account E is configured with (`ENVLINK_RUN_AS`), never as E's own,
+privileged account; E resolves a bare command name on the `PATH` of the environment it builds for
+the command. A carrier that cannot switch accounts makes the start fail (exit 127 and a message on
+the job's stderr), never run as E's account. A shim that exits before its start marker while E is
+alive failed by itself: the job is reported `unknown`, not started again.
+
 `timeout_s` is enforced by the shim: on expiry it kills the process group and records exit code
 124 with `timed_out: true` in the job record.
 
@@ -323,6 +336,16 @@ Write (`write_file`):
    target is retried for 5 s, then reported as `target_busy`.
 4. After any reconnect C sends `fput.begin` again with the same `rid` and continues from the
    returned `have`. It never assumes that bytes it sent reached the disk.
+5. If the target already holds exactly `size` bytes whose SHA-256 equals the request's (a commit
+   whose answer was lost), E answers `fput.r` with `have = size`, and a following `fput.commit`
+   succeeds without rewriting the file.
+6. A `fput.commit` replayed after a path switch can arrive before the data plane caught up. When
+   it fails with `hash_mismatch` or `bad_request` and the path switched since it was first sent, C
+   sends `fput.begin` again and continues from `have`; the number of such re-opens is bounded.
+
+Files and the directories E creates for them belong to the run-as account: directories when
+created, a file right before the atomic rename, so a resumable write keeps a temporary file E can
+reopen.
 
 Temporary files of a session are removed when the session ends or a write is aborted.
 
@@ -340,6 +363,9 @@ payload. Extra header fields:
   job; `gap: [from, to]` when the requested range fell into the truncated middle (C receives the
   bytes after `to` next); `reclaimed: true` when the log was reclaimed.
 - `read` answers at most `max` bytes (at most 4 MiB), in frames of at most 32000 bytes total.
+- Data frames overlapping bytes C already holds are replays, not errors: C accepts them only when
+  the overlapping bytes are identical. An offset ahead of what C holds, or an `eof`, `size` or
+  `end_off` below it, voids the session.
 
 ### 5.7 Untrusted input
 
