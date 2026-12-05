@@ -187,6 +187,7 @@ class Session:
             return
         self._active = None
         self._handshaking = None
+        self._ready.set()  # senders parked on the dead path re-check and wait for a new one
         self.disconnect_log.start(self.clock.now())
         self._timers.schedule("grace", self.clock.now() + self.grace_s, self._grace_expired)
         await self._maybe_handshake()

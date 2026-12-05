@@ -10,6 +10,8 @@ import pytest
 from envlink_fakes_agent import Job
 
 from evalspleef.envlink import SessionLost
+from evalspleef.envlink.ctl import ControlFlow
+from evalspleef.envlink.sender import Sender
 from evalspleef.spi.errors import SandboxLost
 
 TIMEOUT = 10.0
@@ -184,3 +186,38 @@ async def test_a_disconnect_beyond_the_grace_period_is_sandbox_lost(harness) -> 
         await asyncio.wait_for(running, TIMEOUT)
     assert isinstance(caught.value, SessionLost)
     assert caught.value.reason == "grace_exceeded"
+
+
+class _Link:
+    def __init__(self, *, alive: bool) -> None:
+        self.alive = alive
+        self.attempts = 0
+        self.sent: list[bytes] = []
+
+    async def send_inner(self, payload: bytes) -> None:
+        self.attempts += 1
+        if self.attempts > 100:
+            raise RuntimeError("the sender keeps retrying a dead link without yielding")
+        if not self.alive:
+            raise ConnectionError("closed")
+        self.sent.append(payload)
+
+
+async def test_a_send_on_a_dead_link_waits_for_the_session_to_switch_paths() -> None:
+    dead, live = _Link(alive=False), _Link(alive=True)
+    current = [dead]
+    ready = asyncio.Event()
+    ready.set()
+    sender = Sender(ControlFlow(), active=lambda: current[0], ready=ready, lost=lambda: None)  # type: ignore[arg-type,return-value]
+
+    def path_switched() -> None:
+        # What the session's pump does once it has seen the dead link go down and resumed.
+        current[0] = live
+        ready.set()
+
+    asyncio.get_running_loop().call_soon(path_switched)
+    header = {"t": "data", "ch": "fput", "rid": "r-1", "off": 0}
+    await asyncio.wait_for(sender.send_data(header, b"x"), TIMEOUT)
+    await asyncio.wait_for(sender.request({"k": "fstat", "rid": "r-2", "path": "/"}), TIMEOUT)
+    assert dead.attempts == 1
+    assert len(live.sent) == 2

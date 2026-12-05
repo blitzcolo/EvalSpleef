@@ -50,9 +50,10 @@ class Sender:
                     stamped = self._flow.stamp({"t": "ctl", **header})
                 try:
                     await link.send_inner(encode(stamped, limit=INNER_FRAME_MAX))
+                    return
                 except ConnectionError:
-                    continue
-                return
+                    pass
+            await self._path_changed(link)
 
     async def send_data(self, header: Header, payload: bytes) -> None:
         """Send one unsequenced data frame; a path switch is visible through the inbox."""
@@ -64,9 +65,10 @@ class Sender:
                     continue
                 try:
                     await link.send_inner(encode(header, payload, limit=INNER_FRAME_MAX))
+                    return
                 except ConnectionError:
-                    continue
-                return
+                    pass
+            await self._path_changed(link)
 
     async def replay(self) -> None:
         """Re-send the unacknowledged control frames, with the ack refreshed."""
@@ -81,7 +83,23 @@ class Sender:
         async with self._lock:
             link = self._active()
             if link is not None:
-                await link.send_inner(payload)
+                try:
+                    await link.send_inner(payload)
+                except ConnectionError:
+                    # The path is going down; its down event re-handshakes and the control
+                    # flow replays what this frame carried.
+                    return
+
+    async def _path_changed(self, dead: RelayLink) -> None:
+        """Wait until the session has moved off a link whose send failed.
+
+        A closed link fails without suspending; retrying at once would spin without yielding
+        and starve the pump that processes the link's down event.
+        """
+        if self._active() is not dead:
+            return
+        self._ready.clear()
+        await self._ready.wait()
 
     async def _wait_path(self) -> None:
         while self._active() is None:
