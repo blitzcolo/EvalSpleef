@@ -357,6 +357,12 @@ func (m *Manager) readWindow(ctx context.Context, rid, stream string, off, windo
 	if rec.EndOff != nil {
 		endOff = rec.EndOff[stream]
 	}
+	if rec.Finished {
+		// A background writer keeps the log growing after the end record; the job's output is
+		// what it reported, and the client rejects bytes past that end.
+		data = data[:min(int64(len(data)), max(0, endOff-off))]
+	}
+	empty := len(data) == 0
 	for len(data) > 0 {
 		n := min(len(data), DataPayload)
 		h["off"] = off
@@ -367,7 +373,7 @@ func (m *Manager) readWindow(ctx context.Context, rid, stream string, off, windo
 		off += int64(n)
 		data = data[n:]
 	}
-	if len(ch.Data) == 0 {
+	if empty {
 		h["eof"] = rec.Finished && off >= endOff
 		return true, m.send.SendData(ctx, h, nil, hop.PrioOutput)
 	}

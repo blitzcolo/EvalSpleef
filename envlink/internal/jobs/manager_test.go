@@ -365,7 +365,7 @@ func TestBackgroundOutputDrainsAfterMainExit(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "pid")
 	marker := filepath.Join(dir, "bg-done")
-	script := fmt.Sprintf("(sleep 1; echo background-finished > %s; echo bg-out) & echo $$ > %s; echo main-done", marker, pidFile)
+	script := fmt.Sprintf("(sleep 1; echo bg-out; echo background-finished > %s) & echo $$ > %s; echo main-done", marker, pidFile)
 	if err := m.Exec(context.Background(), ExecRequest{Rid: "r-9", Shell: script}); err != nil {
 		t.Fatal(err)
 	}
@@ -373,10 +373,69 @@ func TestBackgroundOutputDrainsAfterMainExit(t *testing.T) {
 	if code, _ := done.Int("exit_code"); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	// exec completed while the background writer was still alive, and its output still lands.
-	outputUntil(t, m, cap, "r-9", "out", "bg-out")
-	waitFile(t, marker)
-	killGroup(t, pidFile)
+	// exec completed while the background writer was still alive.
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the exited event waited for the background writer")
+	}
+	end, _ := done.Obj("end_off").Int("out")
+	if end != int64(len("main-done\n")) {
+		t.Fatalf("end_off.out %d covers more than the main process wrote", end)
+	}
+	defer killGroup(t, pidFile)
+	// The background writer is not killed by a closed pipe: its output still lands in the log.
+	shimExited(t, m, "r-9")
+	if !strings.Contains(logText(t, m, "r-9", "out"), "bg-out") {
+		t.Fatal("the background writer's output never reached the log")
+	}
+	// A read of the exited job stops at its end offset; the client voids a session that is
+	// sent output beyond the end the job reported.
+	if err := m.ReadWindow(context.Background(), "r-9", "out", 0, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range cap.snapshotData() {
+		if off, _ := f.H.Int("off"); f.H.Str("rid") == "r-9" && off+int64(len(f.Payload)) > end {
+			t.Fatalf("read served %q at %d, past end_off %d", f.Payload, off, end)
+		}
+	}
+}
+
+// shimExited blocks until the shim of rid releases its job lock. The shim holds it until every
+// writer has closed its pipes and the drained bytes are in the log, so this waits for exactly that.
+func shimExited(t *testing.T, m *Manager, rid string) {
+	t.Helper()
+	f, err := os.OpenFile(lockPath(m.st, rid), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	locked := make(chan error, 1)
+	go func() { locked <- syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }()
+	select {
+	case err := <-locked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the shim never exited")
+	}
+}
+
+func logText(t *testing.T, m *Manager, rid, stream string) string {
+	t.Helper()
+	r, err := OpenReader(m.st.LogDir(rid), stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	total, err := r.Total()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := r.Read(0, total+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(ch.Data)
 }
 
 func TestReclaimKeepsNewestAndFreesLogs(t *testing.T) {

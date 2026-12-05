@@ -136,8 +136,12 @@ func runShim(o ShimOptions) int {
 	if shimAfterStart != nil {
 		shimAfterStart()
 	}
-	for _, f := range []*os.File{outR, errR} {
-		if err := unix.SetNonblock(int(f.Fd()), true); err != nil {
+	// Each call to File.Fd puts the descriptor back into blocking mode, so the raw descriptors
+	// are taken once, before they are made non-blocking. A blocking read would never see EAGAIN
+	// while a background writer holds the pipe, and the end record would wait for it.
+	pipeFDs := map[*os.File]int{outR: int(outR.Fd()), errR: int(errR.Fd())}
+	for _, fd := range pipeFDs {
+		if err := unix.SetNonblock(fd, true); err != nil {
 			o.Logf("nonblock: %v", err)
 			return 70
 		}
@@ -165,7 +169,7 @@ func runShim(o ShimOptions) int {
 		go func(stream string, f *os.File, lg *Stream) {
 			defer wg.Done()
 			defer f.Close()
-			fd := int(f.Fd())
+			fd := pipeFDs[f]
 			buf := make([]byte, 32<<10)
 			reported, reclaimed := false, false
 			for {

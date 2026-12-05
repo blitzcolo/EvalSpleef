@@ -103,6 +103,24 @@ func TestShimResolvesCommandsOnTheChildPath(t *testing.T) {
 	}
 }
 
+// TestShimEndsWhileABackgroundWriterHoldsThePipe: the end record follows the main process, not a
+// background child that keeps the output pipe open (spec 6.3 steps 4 and 5).
+func TestShimEndsWhileABackgroundWriterHoldsThePipe(t *testing.T) {
+	st := testStore(t)
+	rec := &Record{
+		Rid: "bg-pipe-1", Shell: "(sleep 5; echo late) & echo also", Cap: 1 << 20,
+		WrittenAt: time.Now().UnixNano(),
+	}
+	shimOutput(t, st, rec, []string{"HOME=/"})
+	end, err := Load(st, rec.Rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end.EndOff["out"] != int64(len("also\n")) {
+		t.Fatalf("the end record waited for the background writer: end_off %v", end.EndOff)
+	}
+}
+
 // TestCredentialForSwitchesOnlyToAnotherAccount: a command for another account gets that
 // account's uid and gid with no supplementary groups; for env-agent's own uid nothing changes,
 // because setgroups needs a capability an unprivileged env-agent lacks.
