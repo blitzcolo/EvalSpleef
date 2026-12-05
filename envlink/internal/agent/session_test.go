@@ -91,7 +91,7 @@ func testAgent(t *testing.T) *Agent {
 	}
 	a := &Agent{st: st, instance: "inst-1", snd: ctlflow.NewSender(0), logf: t.Logf}
 	a.jobs = jobs.NewManager(st, a)
-	a.files = newFiles(st, a)
+	a.files = newFiles(st, a, nil)
 	return a
 }
 

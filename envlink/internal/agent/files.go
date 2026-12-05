@@ -38,14 +38,15 @@ type upload struct {
 }
 
 type files struct {
-	st   *state.Store
-	send jobs.Sender
-	mu   sync.Mutex
-	ups  map[string]*upload
+	st    *state.Store
+	send  jobs.Sender
+	owner *owner
+	mu    sync.Mutex
+	ups   map[string]*upload
 }
 
-func newFiles(st *state.Store, send jobs.Sender) *files {
-	return &files{st: st, send: send, ups: map[string]*upload{}}
+func newFiles(st *state.Store, send jobs.Sender, own *owner) *files {
+	return &files{st: st, send: send, owner: own, ups: map[string]*upload{}}
 }
 
 func (f *files) reply(rid string, h frame.Header) {
@@ -183,7 +184,7 @@ func (f *files) begin(ctx context.Context, h frame.Header) error {
 				return nil
 			}
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := f.owner.mkdirAll(filepath.Dir(path)); err != nil {
 			return err
 		}
 		file, err := os.OpenFile(tmpPath(rid, path), os.O_CREATE|os.O_RDWR, 0o600)
@@ -273,6 +274,9 @@ func (f *files) commit(rid string) error {
 		if err := up.f.Chmod(fs.FileMode(mode)); err != nil {
 			return err
 		}
+	}
+	if err := f.owner.give(up.f); err != nil {
+		return err
 	}
 	if err := up.f.Sync(); err != nil {
 		return err

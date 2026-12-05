@@ -79,7 +79,7 @@ func testFiles(t *testing.T) (*files, *fileCapture) {
 		t.Fatal(err)
 	}
 	cap := &fileCapture{}
-	return newFiles(st, cap), cap
+	return newFiles(st, cap, nil), cap
 }
 
 func beginFrame(rid, path string, data []byte) frame.Header {
@@ -274,7 +274,7 @@ func TestFputRegistrySurvivesAgentRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cap1 := &fileCapture{}
-	f1 := newFiles(st, cap1)
+	f1 := newFiles(st, cap1, nil)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "f")
 	data := []byte("persistent-upload")
@@ -284,7 +284,7 @@ func TestFputRegistrySurvivesAgentRestart(t *testing.T) {
 
 	// A new files instance over the same state directory: the in-memory handle is gone.
 	cap2 := &fileCapture{}
-	f2 := newFiles(st, cap2)
+	f2 := newFiles(st, cap2, nil)
 	f2.handle(ctx, beginFrame("w6", target, data))
 	h := cap2.last()
 	if have, _ := h.Int("have"); have != 7 {

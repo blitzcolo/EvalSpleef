@@ -166,7 +166,11 @@ func New(cfg Config) (*Agent, error) {
 		a.jobs.PollEvery = cfg.PollEvery
 	}
 	a.jobs.Logf = cfg.Logf
-	a.files = newFiles(st, a)
+	own, err := newOwner(cfg.RunAs)
+	if err != nil {
+		return nil, fmt.Errorf("agent: run-as account %q: %w", cfg.RunAs, err)
+	}
+	a.files = newFiles(st, a, own)
 	if err := a.jobs.Reconcile(); err != nil {
 		return nil, err
 	}
