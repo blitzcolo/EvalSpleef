@@ -65,6 +65,7 @@ packages = [
   "evalspleef.runners",
   "evalspleef.conformance",
   "evalspleef.testing",
+  "evalspleef.envlink",
   "evalspleef.control",
   "evalspleef_model_openai_compat",
   "evalspleef_model_novita",
@@ -96,6 +97,7 @@ forbidden_modules = [
   "evalspleef.egress",
   "evalspleef.conformance",
   "evalspleef.testing",
+  "evalspleef.envlink",
   "evalspleef_model_openai_compat",
   "evalspleef_model_novita",
   "evalspleef_model_beam",
@@ -164,6 +166,7 @@ forbidden_modules = [
   "evalspleef.egress",
   "evalspleef.conformance",
   "evalspleef.testing",
+  "evalspleef.envlink",
   "evalspleef_model_openai_compat",
   "evalspleef_model_novita",
   "evalspleef_model_beam",
@@ -195,6 +198,7 @@ forbidden_modules = [
   "evalspleef.egress",
   "evalspleef.conformance",
   "evalspleef.testing",
+  "evalspleef.envlink",
   "evalspleef_model_openai_compat",
   "evalspleef_model_novita",
   "evalspleef_model_beam",
@@ -233,6 +237,7 @@ allow_indirect_imports = true
 name = "platform packages never import adapters or vendor SDKs"
 type = "forbidden"
 source_modules = [
+  "evalspleef.envlink",
   "evalspleef.control",
   "evalspleef.gateway",
   "evalspleef.runners",
@@ -303,6 +308,7 @@ source_modules = [
   "evalspleef_sbx_device_pool",
 ]
 forbidden_modules = [
+  "evalspleef.envlink",
   "evalspleef.core",
   "evalspleef.control",
   "evalspleef.gateway",
@@ -385,3 +391,20 @@ forbidden_modules = [
   "evalspleef.testing",
 ]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "envlink depends on spi only"
+type = "forbidden"
+source_modules = ["evalspleef.envlink"]
+forbidden_modules = [
+  "evalspleef.core",
+  "evalspleef.telemetry",
+  "evalspleef.control",
+  "evalspleef.gateway",
+  "evalspleef.runners",
+  "evalspleef.hostd",
+  "evalspleef.egress",
+  "evalspleef.conformance",
+  "evalspleef.testing",
+]
+allow_indirect_imports = false

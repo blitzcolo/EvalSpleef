@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "evalspleef-envlink"
+version = "0.1.0"
+description = "envlink SDK: drive an env-agent behind NAT through a relay, with resumable sessions (envlink/spec/protocol.md)."
+requires-python = ">=3.12"
+dependencies = [
+    "evalspleef-spi",
+    "aiohttp>=3.9",
+    "cryptography>=42",
+]
+
+[tool.uv.sources]
+evalspleef-spi = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/evalspleef"]
