@@ -1,0 +1,83 @@
+"""Channel configuration and the network policy the relay channel needs (TECH-DESIGN 7.8)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import urlsplit
+
+from evalspleef.spi.caps import NetMode
+from evalspleef.spi.errors import PolicyNotEnforceable
+from evalspleef.spi.sandbox import NetworkPolicy, SandboxCapabilities
+
+
+@dataclass(frozen=True)
+class ChannelSettings:
+    relays: tuple[str, ...]
+    ca_files: tuple[str, ...]
+    signing_key_ref: str
+    kid: str
+    agent_binaries: Path
+    grace_s: float = 600.0
+    autostart: bool = False
+    agent_dir: str = "/var/lib/envlink"
+    agent_user: str = "root"
+    attach_timeout_s: float = 120.0
+
+    @classmethod
+    def from_mapping(cls, config: Mapping[str, Any]) -> ChannelSettings:
+        ca_files = [str(config["ca_file"])]
+        backup = config.get("ca_file_backup")
+        if backup:
+            ca_files.append(str(backup))
+        settings = cls(
+            relays=tuple(str(url).rstrip("/") for url in config["relays"]),
+            ca_files=tuple(ca_files),
+            signing_key_ref=str(config["signing_key_ref"]),
+            kid=str(config.get("kid", "k1")),
+            agent_binaries=Path(str(config.get("agent_binaries", "."))),
+            grace_s=float(config.get("grace_s", 600)),
+            autostart=bool(config.get("autostart", False)),
+            agent_dir=str(config.get("agent_dir", "/var/lib/envlink")),
+            agent_user=str(config.get("agent_user", "root")),
+            attach_timeout_s=float(config.get("attach_timeout_s", 120)),
+        )
+        if not settings.relays:
+            raise ValueError("envlink.relays must list at least one wss URL")
+        for url in settings.relays:
+            if urlsplit(url).scheme != "wss" or not urlsplit(url).hostname:
+                raise ValueError(f"envlink relay must be a wss URL, got {url!r}")
+        return settings
+
+    def relay_hosts(self) -> tuple[str, ...]:
+        return tuple(host for url in self.relays if (host := urlsplit(url).hostname) is not None)
+
+    def agent_env(self, env_id: str) -> dict[str, str]:
+        """The env-agent's own settings, never a sandbox-wide variable."""
+        return {
+            "ENVLINK_ENV_ID": env_id,
+            "ENVLINK_RELAYS": ",".join(self.relays),
+            "ENVLINK_CA_FILE": str(PurePosixPath(self.agent_dir) / "ca.pem"),
+            "ENVLINK_TOKEN_FILE": str(PurePosixPath(self.agent_dir) / "token"),
+        }
+
+
+def relay_policy(
+    network: NetworkPolicy, hosts: tuple[str, ...], caps: SandboxCapabilities
+) -> NetworkPolicy:
+    """Add the relay hosts the way control adds the gateway host (FR-SBX-12, TECH-DESIGN 7.8).
+
+    An OFF sandbox must still reach its relay, which only a hostname allowlist expresses; a
+    carrier without that kind cannot enforce the policy and creation is refused.
+    """
+    if network.mode == NetMode.FULL:
+        return network
+    if network.mode == NetMode.OFF and "hostname" not in caps.allowlist_kinds:
+        raise PolicyNotEnforceable(
+            "exec_channel=relay needs the relay reachable from an OFF sandbox; the carrier "
+            "declares no hostname allowlist kind"
+        )
+    allow = tuple(dict.fromkeys([*network.allow_hosts, *hosts]))
+    return replace(network, allow_hosts=allow)

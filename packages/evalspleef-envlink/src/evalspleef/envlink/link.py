@@ -1,0 +1,280 @@
+"""One hop connection to one relay (spec 4): hello, subscription, forwarding, liveness.
+
+C connects to *every* configured relay and subscribes on each; the session picks whichever
+path completes the handshake. A link never gives up on its own: it retries with full-round
+backoff and full jitter until the session closes it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import random
+import ssl
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
+
+import aiohttp
+from aiohttp import ClientWebSocketResponse, WSMsgType
+
+from .clock import Clock
+from .errors import FrameError, SessionLost
+from .frames import FRAME_MAX, Header, decode, encode
+from .liveness import liveness
+
+ATTEMPT_BUDGET_S = 6.0
+BACKOFF_BASE_S = 0.5
+BACKOFF_CAP_S = 30.0
+
+LinkKind = Literal["subbed", "online", "offline", "frame", "down", "fatal"]
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RelaySettings:
+    """How to reach one relay: URL, pinned-root TLS context and the client's token."""
+
+    url: str
+    context: ssl.SSLContext
+    token: str
+    proxy: str | None = None
+    heartbeat_s: float | None = None
+
+
+@dataclass(frozen=True)
+class LinkEvent:
+    """What one connection told the session; ``generation`` identifies the connection."""
+
+    link: RelayLink
+    generation: int
+    kind: LinkKind
+    online: bool = False
+    payload: bytes = b""
+    error: SessionLost | None = None
+
+
+class RelayLink:
+    def __init__(
+        self,
+        *,
+        url: str,
+        context: ssl.SSLContext,
+        token: str,
+        env_id: str,
+        session_id: str,
+        epoch: int,
+        client_instance: str,
+        conn_seq: Callable[[], int],
+        events: asyncio.Queue[LinkEvent],
+        clock: Clock,
+        rng: random.Random | None = None,
+        proxy: str | None = None,
+        heartbeat_s: float | None = None,
+    ) -> None:
+        self.url = url.rstrip("/")
+        self.env_id = env_id
+        self._context = context
+        self._token = token
+        self._session_id = session_id
+        self._epoch = epoch
+        self._client_instance = client_instance
+        self._conn_seq = conn_seq
+        self._events = events
+        self._clock = clock
+        self._rng = rng or random.Random()
+        self._proxy = proxy
+        self._heartbeat_s = heartbeat_s
+        self.generation = 0
+        self.task: asyncio.Task[None] | None = None
+        self.last_error: str | None = None
+        self.attempts = 0
+        self._closed = asyncio.Event()
+        self._ws: ClientWebSocketResponse | None = None
+        self._last_recv = 0.0
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._run(), name=f"envlink relay {self.url}")
+
+    async def _run(self) -> None:
+        failures = 0
+        while not self._closed.is_set():
+            self.attempts += 1
+            try:
+                await self._serve_once()
+                failures = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # A dead relay is a dial failure, not a session failure: another relay may work.
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                failures += 1
+                log.debug("envlink relay %s attempt failed: %s", self.url, self.last_error)
+            if self._closed.is_set():
+                return
+            if failures:
+                pause = min(BACKOFF_BASE_S * 2 ** (failures - 1), BACKOFF_CAP_S)
+                await self._clock.sleep(self._rng.uniform(0.0, pause))
+
+    async def _serve_once(self) -> None:
+        timeout = aiohttp.ClientTimeout(total=ATTEMPT_BUDGET_S)
+        async with (
+            aiohttp.ClientSession(timeout=timeout, trust_env=False) as session,
+            session.ws_connect(
+                f"{self.url}/v1/client",
+                ssl=self._context,
+                proxy=self._proxy,
+                heartbeat=self._heartbeat_s,
+                max_msg_size=FRAME_MAX,
+            ) as ws,
+        ):
+            await self._handshake(ws)
+            self._ws = ws
+            self.generation += 1
+            self._last_recv = self._clock.now()
+            try:
+                await self._serve(ws)
+            finally:
+                self._ws = None
+                await self._emit("down")
+                await _close(ws)
+
+    async def _serve(self, ws: ClientWebSocketResponse) -> None:
+        """Read until the connection or its liveness check ends, whichever comes first."""
+        reading = asyncio.create_task(self._read(ws))
+        liveness_task = asyncio.create_task(liveness(ws, self._clock, lambda: self._last_recv))
+        done, pending = await asyncio.wait(
+            {reading, liveness_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            task.result()
+
+    async def _handshake(self, ws: ClientWebSocketResponse) -> None:
+        await ws.send_bytes(
+            encode(
+                {
+                    "t": "hello",
+                    "v": 1,
+                    "role": "client",
+                    "token": self._token,
+                    "client_instance": self._client_instance,
+                    "conn_seq": self._conn_seq(),
+                }
+            )
+        )
+        message = await ws.receive()
+        if message.type != WSMsgType.BINARY:
+            raise ConnectionError(f"relay {self.url} closed during hello: {message}")
+        header = decode(message.data).header
+        if header.get("t") == "error":
+            raise ConnectionError(f"relay refused hello: {header.get('code')} {header.get('msg')}")
+        if header.get("t") != "welcome":
+            raise ConnectionError(f"relay answered hello with {header.get('t')!r}")
+        await ws.send_bytes(
+            encode(
+                {
+                    "t": "sub",
+                    "env_id": self.env_id,
+                    "session_id": self._session_id,
+                    "epoch": self._epoch,
+                }
+            )
+        )
+
+    async def _read(self, ws: ClientWebSocketResponse) -> None:
+        async for message in ws:
+            self._last_recv = self._clock.now()
+            if message.type == WSMsgType.TEXT:
+                await ws.close(code=1003, message=b"text messages are a protocol error")
+                return
+            if message.type != WSMsgType.BINARY:
+                continue
+            try:
+                frame = decode(message.data)
+            except FrameError as exc:
+                code = 1009 if exc.code == "frame_too_large" else 1007
+                await ws.close(code=code, message=str(exc.code).encode())
+                return
+            await self._hop(ws, frame.header, frame.payload)
+
+    async def _hop(self, ws: ClientWebSocketResponse, header: Header, payload: bytes) -> None:
+        match header["t"]:
+            case "ping":
+                await ws.send_bytes(encode({"t": "pong", "n": header.get("n", 0)}))
+            case "pong":
+                pass
+            case "subbed":
+                await self._emit("subbed", online=bool(header.get("env_online")))
+            case "peer":
+                if header.get("env_id") != self.env_id:
+                    return
+                await self._emit(
+                    "online" if header.get("online") else "offline",
+                    online=bool(header.get("online")),
+                )
+            case "fwd":
+                await self._emit("frame", payload=payload)
+            case "unsub":
+                if header.get("reason") == "fenced":
+                    await self._emit(
+                        "fatal",
+                        error=SessionLost("fenced", "another client activated this env session"),
+                    )
+                    self._closed.set()
+                    await ws.close(code=1000, message=b"fenced")
+            case "kick" | "error" | "welcome":
+                await ws.close(code=1000)
+            case _:
+                await ws.close(code=1002, message=b"unknown_type")
+
+    async def send_inner(self, payload: bytes) -> None:
+        """Carry one end-to-end frame inside ``fwd`` on this connection."""
+        if self._ws is None or self._ws.closed:
+            raise ConnectionError(f"relay {self.url} is not connected")
+        await self._ws.send_bytes(encode({"t": "fwd", "env_id": self.env_id}, payload))
+
+    async def drop(self) -> None:
+        """End the current connection; the link redials."""
+        if self._ws is not None:
+            await _close(self._ws)
+
+    async def close(self) -> None:
+        self._closed.set()
+        if self.task is not None:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
+        if self._ws is not None:
+            await _close(self._ws)
+
+    async def _emit(
+        self,
+        kind: LinkKind,
+        *,
+        online: bool = False,
+        payload: bytes = b"",
+        error: SessionLost | None = None,
+    ) -> None:
+        await self._events.put(
+            LinkEvent(
+                link=self,
+                generation=self.generation,
+                kind=kind,
+                online=online,
+                payload=payload,
+                error=error,
+            )
+        )
+
+
+async def _close(ws: ClientWebSocketResponse) -> None:
+    """Close a connection that may already be dead; a close failure is not a session error."""
+    try:
+        await ws.close()
+    except (TimeoutError, aiohttp.ClientError, OSError) as exc:
+        log.debug("closing relay connection failed: %s: %s", type(exc).__name__, exc)

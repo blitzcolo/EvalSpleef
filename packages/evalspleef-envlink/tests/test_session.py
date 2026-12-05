@@ -1,0 +1,186 @@
+"""Session behaviour against the in-process relay and env-agent: attach, resume, fencing,
+causality, liveness and the grace period. Clocks are injected; no test sleeps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from envlink_fakes_agent import Job
+
+from evalspleef.envlink import SessionLost
+from evalspleef.spi.errors import SandboxLost
+
+TIMEOUT = 10.0
+
+
+def scripted(exit_code: int = 0, out: bytes = b"out", err: bytes = b"err"):
+    async def run(job: Job) -> None:
+        job.exit_code = exit_code
+        job.out = out
+        job.err = err
+
+    return run
+
+
+async def test_exec_round_trip(harness) -> None:
+    client, agent = await harness.connected(runner=scripted(exit_code=3, out=b"hello\n"))
+    result = await asyncio.wait_for(client.exec("r-1", ["echo", "hi"]), TIMEOUT)
+    assert result.exit_code == 3
+    assert result.stdout == b"hello\n"
+    assert result.stderr == b"err"
+    assert agent.exec_starts == ["r-1"]
+    assert agent.jobs["r-1"].request["argv"] == ["echo", "hi"]
+    assert harness.relay.client_hellos == 1
+
+
+async def test_attach_requires_the_pinned_root(harness) -> None:
+    agent = harness.agent(runner=scripted())
+    agent.start()
+    await harness.relay.watch.until(lambda: harness.relay.env_online(harness.env_id))
+    client = harness.client(ca_files=(harness.tls.other_ca_file,), attach_timeout_s=30)
+    attaching = asyncio.create_task(client.attach())
+    # Let the attach and its timer task register their clock sleep before time moves.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    harness.clock.advance(31)
+    with pytest.raises(SessionLost) as caught:
+        await asyncio.wait_for(attaching, TIMEOUT)
+    assert caught.value.reason == "attach_timeout"
+    assert harness.relay.client_hellos == 0  # the system roots would have accepted nothing here
+
+
+async def test_rejected_attach_voids_the_session(harness) -> None:
+    agent = harness.agent(runner=scripted())
+    agent.start()
+    agent.reject_next = "session_busy"
+    await harness.relay.watch.until(lambda: harness.relay.env_online(harness.env_id))
+    client = harness.client()
+    with pytest.raises(SessionLost) as caught:
+        await asyncio.wait_for(client.attach(), TIMEOUT)
+    assert caught.value.reason == "rejected"
+
+
+async def test_disconnect_replays_the_unanswered_result(harness) -> None:
+    gate = asyncio.Event()
+
+    async def gated(job: Job) -> None:
+        job.out = b"finished while disconnected"
+        await gate.wait()
+
+    client, agent = await harness.connected(runner=gated)
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    await harness.relay.drop_clients()
+    gate.set()
+    result = await asyncio.wait_for(running, TIMEOUT)
+    assert result.stdout == b"finished while disconnected"
+    assert agent.exec_starts == ["r-1"]  # idempotent: the command ran once
+    assert agent.resumed_log[-1]["reset"] is False
+    assert len(client.disconnects) == 1
+    assert harness.relay.client_hellos == 2
+
+
+async def test_exec_runs_once_across_an_env_restart(harness) -> None:
+    gate = asyncio.Event()
+
+    async def gated(job: Job) -> None:
+        job.out = b"after restart"
+        await gate.wait()
+
+    client, agent = await harness.connected(runner=gated)
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    await agent.restart()  # a new agent instance: the control flow resets
+    await agent.watch.until(lambda: len(agent.ctl_log) >= 1)
+    gate.set()
+    result = await asyncio.wait_for(running, TIMEOUT)
+    assert result.stdout == b"after restart"
+    assert agent.exec_starts == ["r-1"]
+    assert agent.resumed_log[-1]["reset"] is True
+
+
+async def test_state_rev_regression_voids_the_session(harness) -> None:
+    agent = harness.agent(runner=scripted())
+    agent.state_rev_delta = 100  # the first attach reports a high state revision
+    agent.start()
+    await harness.relay.watch.until(lambda: harness.relay.env_online(harness.env_id))
+    client = harness.client()
+    await asyncio.wait_for(client.attach(), TIMEOUT)
+    agent.state_rev_delta = 0  # after the reconnect the env reports less than we have seen
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    await harness.relay.drop_clients()
+    with pytest.raises(SessionLost) as caught:
+        await asyncio.wait_for(running, TIMEOUT)
+    assert caught.value.reason == "causality"
+    assert "state_rev" in caught.value.message
+
+
+async def test_incarnation_change_voids_the_session(harness) -> None:
+    client, agent = await harness.connected(runner=scripted())
+    agent.incarnation = "ff" * 32
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    await harness.relay.drop_clients()
+    with pytest.raises(SessionLost) as caught:
+        await asyncio.wait_for(running, TIMEOUT)
+    assert caught.value.reason == "incarnation_changed"
+
+
+async def test_a_fenced_subscription_is_fatal(harness) -> None:
+    first, agent = await harness.connected(runner=scripted())
+    second = harness.client()
+    await asyncio.wait_for(second.attach(), TIMEOUT)
+    assert agent.epoch == 2  # the second attach fenced the first client
+    with pytest.raises(SessionLost) as caught:
+        await asyncio.wait_for(first.exec("r-1", "make"), TIMEOUT)
+    assert caught.value.reason == "fenced"
+    # A fenced SDK never re-subscribes on its own: two hellos, no third.
+    assert harness.relay.client_hellos == 2
+    result = await asyncio.wait_for(second.exec("r-2", "make"), TIMEOUT)
+    assert result.exit_code == 0
+
+
+async def test_an_unknown_job_voids_the_session(harness) -> None:
+    gate = asyncio.Event()
+
+    async def gated(job: Job) -> None:
+        await gate.wait()
+
+    client, agent = await harness.connected(runner=gated)
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    await agent.force_unknown("r-1")
+    with pytest.raises(SessionLost) as caught:
+        await asyncio.wait_for(running, TIMEOUT)
+    assert caught.value.reason == "job_unknown"
+    gate.set()
+
+
+async def test_a_dead_hop_is_detected_and_replaced(harness) -> None:
+    client, _agent = await harness.connected(runner=scripted())
+    harness.relay.answer_pings = False
+    for pings in (1, 2, 3):
+        harness.clock.advance(10 if pings == 1 else 5)
+        await harness.relay.watch.until(
+            lambda expected=pings: harness.relay.client_pings == expected
+        )
+    harness.clock.advance(5)  # the third unanswered pong window declares the hop dead
+    await harness.relay.watch.until(lambda: harness.relay.client_hellos == 2)
+    harness.relay.answer_pings = True
+    result = await asyncio.wait_for(client.exec("r-1", "make"), TIMEOUT)
+    assert result.exit_code == 0
+
+
+async def test_a_disconnect_beyond_the_grace_period_is_sandbox_lost(harness) -> None:
+    client, agent = await harness.connected(runner=scripted())
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    await harness.relay.stop()  # the relay vanishes: no path can come back
+    harness.clock.advance(601)
+    with pytest.raises(SandboxLost) as caught:
+        await asyncio.wait_for(running, TIMEOUT)
+    assert isinstance(caught.value, SessionLost)
+    assert caught.value.reason == "grace_exceeded"
