@@ -178,7 +178,8 @@ goes away and `online: true` when one registers; it sends E `{"t": "peer", "sub_
   `{"t": "ping", "n": <counter>}`; the peer answers `{"t": "pong", "n": <same>}`. No byte within
   5 s of a ping is one failure; three consecutive failures declare the hop dead. Both sides use a
   clock that counts suspension. On a lossy path TCP retransmission backoff keeps a live peer silent
-  far longer than that, so after a hop to a peer was declared dead the next hop to the same peer
+  far longer than that, so after a hop to a peer was declared dead (by either side: a close with
+  reason `dead` counts, because one stalled direction stalls the other's acknowledgements) the next hop to the same peer
   (R: the same `env_id` or `client_instance`; E and C: the same relay) waits four times longer for
   a pong, up to 40 s; a hop that ends any other way returns the peer to 5 s. After a detected wall-clock jump or resume from sleep an endpoint
   reconnects at once.

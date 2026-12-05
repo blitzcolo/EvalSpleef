@@ -4,6 +4,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // ErrDead ends a hop whose peer stayed silent through every pong window.
@@ -35,11 +37,15 @@ func (w *Widen) For(peer string, base Liveness) Liveness {
 	return base
 }
 
-// Ended records how the hop to peer ended.
+// Ended records how the hop to peer ended. A hop either side declared dead by liveness counts:
+// one direction of a lossy path stalls the other's acknowledgements, so the peer's verdict says
+// as much about the path as a local one.
 func (w *Widen) Ended(peer string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !errors.Is(err, ErrDead) {
+	var closed websocket.CloseError
+	peerDead := errors.As(err, &closed) && closed.Reason == "dead"
+	if !errors.Is(err, ErrDead) && !peerDead {
 		delete(w.factor, peer)
 		return
 	}

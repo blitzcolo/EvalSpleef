@@ -243,3 +243,15 @@ def test_a_hop_declared_dead_widens_the_next_pong_window() -> None:
     assert widened(4 * PONG_TIMEOUT_S, declared_dead=True) == MAX_PONG_TIMEOUT_S
     assert widened(MAX_PONG_TIMEOUT_S, declared_dead=True) == MAX_PONG_TIMEOUT_S
     assert widened(MAX_PONG_TIMEOUT_S, declared_dead=False) == PONG_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    ("reason", "pong_s"), [(b"dead", 4 * PONG_TIMEOUT_S), (b"dropped", PONG_TIMEOUT_S)]
+)
+async def test_the_relays_liveness_verdict_widens_the_next_hop(
+    harness, reason: bytes, pong_s: float
+) -> None:
+    client, _agent = await harness.connected(runner=scripted())
+    await harness.relay.drop_clients(reason)
+    await harness.relay.watch.until(lambda: harness.relay.client_hellos == 2)
+    assert [link.pong_timeout_s for link in client._session._links] == [pong_s]

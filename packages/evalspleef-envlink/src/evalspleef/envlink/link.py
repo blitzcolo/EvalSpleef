@@ -105,6 +105,7 @@ class RelayLink:
         self._ws: ClientWebSocketResponse | None = None
         self._last_recv = 0.0
         self.pong_timeout_s = PONG_TIMEOUT_S
+        self._peer_declared_dead = False
 
     def start(self) -> None:
         self.task = asyncio.create_task(self._run(), name=f"envlink relay {self.url}")
@@ -162,7 +163,10 @@ class RelayLink:
             {reading, liveness_task}, return_when=asyncio.FIRST_COMPLETED
         )
         declared_dead = liveness_task in done and liveness_task.exception() is None
-        self.pong_timeout_s = widened(self.pong_timeout_s, declared_dead)
+        self.pong_timeout_s = widened(
+            self.pong_timeout_s, declared_dead or self._peer_declared_dead
+        )
+        self._peer_declared_dead = False
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -202,7 +206,14 @@ class RelayLink:
         )
 
     async def _read(self, ws: ClientWebSocketResponse) -> None:
-        async for message in ws:
+        while True:
+            message = await ws.receive()
+            if message.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                # The relay's liveness verdict on this path counts like our own (spec 4.5).
+                self._peer_declared_dead = (
+                    message.type == WSMsgType.CLOSE and message.extra == "dead"
+                )
+                return
             self._last_recv = self._clock.now()
             if message.type == WSMsgType.TEXT:
                 await ws.close(code=1003, message=b"text messages are a protocol error")

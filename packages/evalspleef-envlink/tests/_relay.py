@@ -94,11 +94,11 @@ class FakeRelay:
     def sub_count(self, env_id: str) -> int:
         return sum(1 for sub in self.subs.values() if sub.env_id == env_id)
 
-    async def drop_clients(self) -> None:
+    async def drop_clients(self, reason: bytes = b"dropped") -> None:
         """Close every client connection without any error frame, like a dead network path."""
         for sub in [*self.subs.values()]:
             self.dropped_clients += 1
-            await sub.ws.close(code=1001, message=b"dropped")
+            await sub.ws.close(code=1001, message=reason)
         self.watch.notify()
 
     async def drop_env(self, env_id: str) -> None:
