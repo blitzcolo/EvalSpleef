@@ -63,6 +63,22 @@ func TestIncarnationChangeClearsState(t *testing.T) {
 	}
 }
 
+// TestInitStartTimeTellsContainerGenerationsApart: a restarted container has a new init process,
+// so its /proc/1/stat start time differs even though the host kernel's boot_id does not.
+func TestInitStartTimeTellsContainerGenerationsApart(t *testing.T) {
+	first := "1 (docker-init) S 0 1 1 0 -1 4194560 433 0 0 0 0 0 0 0 20 0 1 0 98765 1105920 1 18446744073709551615"
+	restarted := "1 (docker-init) S 0 1 1 0 -1 4194560 433 0 0 0 0 0 0 0 20 0 1 0 1234567 1105920 1 18446744073709551615"
+	tricky := "1 (a) b (c) S 0 1 1 0 -1 4194560 433 0 0 0 0 0 0 0 20 0 1 0 42 1105920 1 0"
+	for stat, want := range map[string]string{first: "98765", restarted: "1234567", tricky: "42"} {
+		if got, err := initStartTime(stat); err != nil || got != want {
+			t.Fatalf("initStartTime(%q) = %q, %v; want %q", stat, got, err, want)
+		}
+	}
+	if _, err := initStartTime("1 (init) S 0"); err == nil {
+		t.Fatal("a truncated stat line was accepted")
+	}
+}
+
 func TestReserveAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(Options{Dir: dir})

@@ -7,12 +7,24 @@ import (
 	"strings"
 )
 
+// platformBootID identifies this boot of the environment: the kernel's boot_id and the start
+// time of PID 1 in env-agent's PID namespace. A container shares the host kernel's boot_id, so
+// a restarted container (state directory kept) differs only by its new init process; on a VM
+// PID 1 lives exactly as long as the boot.
 func platformBootID() (string, error) {
 	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(b)), nil
+	stat, err := os.ReadFile("/proc/1/stat")
+	if err != nil {
+		return "", err
+	}
+	start, err := initStartTime(string(stat))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)) + "/" + start, nil
 }
 
 // platformVMGenerationID reads the VM generation counter where the hypervisor exposes one;
