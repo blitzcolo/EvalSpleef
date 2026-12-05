@@ -228,8 +228,8 @@ async def test_a_send_on_a_dead_link_waits_for_the_session_to_switch_paths() -> 
 
 def test_the_attempt_budget_grows_after_failures_and_stops_at_30_s() -> None:
     # A path with a 2 s one-way delay needs about 8 s for TCP, TLS and the handshake.
-    assert [attempt_budget(n) for n in range(5)] == [6.0, 12.0, 24.0, 30.0, 30.0]
-    assert attempt_budget(10_000) == 30.0
+    assert [attempt_budget(n) for n in range(7)] == [6.0, 12.0, 24.0, 48.0, 96.0, 120.0, 120.0]
+    assert attempt_budget(10_000) == 120.0
 
 
 def test_the_handshake_budget_doubles_after_each_timeout_up_to_120_s() -> None:

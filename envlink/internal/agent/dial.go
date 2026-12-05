@@ -28,7 +28,7 @@ import (
 // Defaults from protocol.md section 8.
 const (
 	AttemptBudget    = 6 * time.Second
-	AttemptBudgetMax = 30 * time.Second
+	AttemptBudgetMax = 120 * time.Second
 	BackoffInitial   = 500 * time.Millisecond
 	BackoffMax       = 30 * time.Second
 	SocketSendBuf    = 128 << 10
@@ -315,8 +315,9 @@ func basicAuth(u *url.Userinfo) string {
 }
 
 // AttemptBudgetFor is the budget of an attempt after round whole failed rounds: 6 s, doubling,
-// capped at 30 s. A fixed 6 s budget can never complete TCP, TLS and hello on a path with a 2 s
-// one-way delay (about four delayed flights), so an endpoint cut off there would never return.
+// capped at 120 s. A fixed 6 s budget can never complete TCP, TLS and hello on a path with a 2 s
+// one-way delay (about four delayed flights), and with 30% loss on top SYN and TLS retransmission
+// backoff push one handshake past 30 s, so an endpoint cut off there would never return.
 func AttemptBudgetFor(round int) time.Duration {
 	d := AttemptBudget << min(round, 8)
 	if d > AttemptBudgetMax || d <= 0 {

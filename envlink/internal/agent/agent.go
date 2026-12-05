@@ -223,7 +223,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		failed, round = 0, 0
 		p := &path{c: conn, relayURL: relays[0].String()}
 		err = a.servePath(ctx, p)
-		a.dialer.Widen.Ended(p.relayURL, conn.Err())
+		hopErr := conn.Err()
+		a.dialer.Widen.Ended(p.relayURL, hopErr)
 		conn.Close(websocket.StatusGoingAway, "reconnect")
 		a.mu.Lock()
 		if a.active == p {
@@ -234,7 +235,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		a.mu.Unlock()
 		if ctx.Err() == nil {
-			a.logf("path %s ended: %v; redialling", p.relayURL, err)
+			a.logf("path %s ended: %v (hop: %v); redialling", p.relayURL, err, hopErr)
 		}
 	}
 	return ctx.Err()

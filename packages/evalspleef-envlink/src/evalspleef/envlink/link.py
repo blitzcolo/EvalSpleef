@@ -25,7 +25,7 @@ from .frames import FRAME_MAX, Header, decode, encode
 from .liveness import PONG_TIMEOUT_S, liveness, widened
 
 ATTEMPT_BUDGET_S = 6.0
-ATTEMPT_BUDGET_MAX_S = 30.0
+ATTEMPT_BUDGET_MAX_S = 120.0
 BACKOFF_BASE_S = 0.5
 BACKOFF_CAP_S = 30.0
 
@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 
 def attempt_budget(failures: int) -> float:
-    """The budget of an attempt after ``failures`` consecutive failures: 6 s, doubling, 30 s at most.
+    """The budget of an attempt after ``failures`` consecutive failures: 6 s, doubling, 120 s at most.
 
     A fixed 6 s can never complete TCP, TLS and the handshake on a path with a 2 s one-way delay,
     so a relay cut off there would never come back (spec 4.7).

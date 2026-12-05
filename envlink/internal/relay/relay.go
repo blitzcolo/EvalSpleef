@@ -28,10 +28,10 @@ var envIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 // Config configures a Server.
 // HandshakeWait bounds TLS, the WebSocket upgrade and hello on one connection. It must not be
-// shorter than the longest attempt budget an endpoint may use (30 s, protocol.md 4.7): a relay
+// shorter than the longest attempt budget an endpoint may use (120 s, protocol.md 4.7): a relay
 // cannot know which round an endpoint is in, and a shorter wait would cut off every attempt on a
 // slow path, so that endpoint could never come back.
-const HandshakeWait = 30 * time.Second
+const HandshakeWait = 120 * time.Second
 
 type Config struct {
 	Keys         map[string]ed25519.PublicKey
