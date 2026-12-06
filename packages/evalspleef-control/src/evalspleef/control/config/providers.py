@@ -18,12 +18,19 @@ __all__ = [
     "EgressProxyConfig",
     "EnvlinkConfig",
     "GatewayConfig",
+    "HostdGatewayConfig",
     "ModelAccountConfig",
     "ProvidersFileConfig",
     "RouteEntry",
     "SandboxInstanceConfig",
     "load_providers",
 ]
+
+
+def _secret_ref(value: str, what: str) -> str:
+    if not value.startswith(("vault://", "env://", "file://")):
+        raise ValueError(f"{what} must be a SecretRef string, got {value!r}")
+    return value
 
 
 class ModelAccountConfig(BaseModel):
@@ -79,6 +86,39 @@ class EnvlinkConfig(BaseModel):
     def _signing_ref_scheme(cls, value: str) -> str:
         if not value.startswith(("vault://", "env://", "file://")):
             raise ValueError(f"signing_key_ref must be a SecretRef string, got {value!r}")
+        return value
+
+
+class HostdGatewayConfig(BaseModel):
+    """The ``hostd_gateway`` section: where dial-out hosts connect (TECH-DESIGN 7.5).
+
+    ``spleef batch run`` serves it for the length of the run. ``ca_key_ref`` and the
+    ``enrollment`` tokens (one-time, per host id, honoured until the host registered) are
+    SecretRefs; ``server_names`` must contain the name each host's config dials.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    listen: str = "127.0.0.1"
+    registration_port: int = Field(gt=0, lt=65536)
+    gateway_port: int = Field(gt=0, lt=65536)
+    server_names: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
+    ca_cert_file: str
+    ca_key_ref: str
+    enrollment: dict[str, str] = Field(default_factory=dict)
+    connect_timeout_s: float = Field(default=60.0, gt=0)
+    """How long a run waits for its hosts to dial in before it plans without them."""
+
+    @field_validator("ca_key_ref")
+    @classmethod
+    def _key_ref(cls, value: str) -> str:
+        return _secret_ref(value, "ca_key_ref")
+
+    @field_validator("enrollment")
+    @classmethod
+    def _token_refs(cls, value: dict[str, str]) -> dict[str, str]:
+        for host_id, ref in value.items():
+            _secret_ref(ref, f"enrollment.{host_id}")
         return value
 
 
@@ -166,6 +206,27 @@ class ProvidersFileConfig(BaseModel):
     egress_proxies: dict[str, EgressProxyConfig] = Field(default_factory=dict)
     gateway: GatewayConfig | None = None
     envlink: EnvlinkConfig | None = None
+    hostd_gateway: HostdGatewayConfig | None = None
+
+    def dial_out_hosts(self) -> dict[str, list[str]]:
+        """Host id -> the ``remote`` instances that reach it through hostd-gateway."""
+        hosts: dict[str, list[str]] = {}
+        for name, instance in self.sandbox_instances.items():
+            host_id = instance.config.get("host_id")
+            if instance.adapter == "remote" and "address" not in instance.config and host_id:
+                hosts.setdefault(str(host_id), []).append(name)
+        return hosts
+
+    @model_validator(mode="after")
+    def _dial_out_needs_a_gateway(self) -> ProvidersFileConfig:
+        hosts = self.dial_out_hosts()
+        if hosts and self.hostd_gateway is None:
+            names = sorted(name for names in hosts.values() for name in names)
+            raise ValueError(
+                f"remote instances {names} dial out to hostd-gateway (host_id) but the file "
+                "has no top-level hostd_gateway section"
+            )
+        return self
 
     @model_validator(mode="after")
     def _relay_channel_is_configured(self) -> ProvidersFileConfig:

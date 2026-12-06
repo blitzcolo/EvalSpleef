@@ -23,6 +23,7 @@ from evalspleef.control.events.base import EventStore
 from evalspleef.control.leases import LeaseManager
 from evalspleef.control.probes.clock import Clock, iso_utc
 from evalspleef.control.store.batches import BatchStateRepository, BatchStateRow
+from evalspleef.control.store.hosts import HOST_LOSS_S, HOST_STREAM, HostInventory
 from evalspleef.control.store.repos import (
     EndpointRepository,
     GradeRepository,
@@ -55,10 +56,12 @@ class DutyConfig:
     max_pause_s: int = 1800
     """Manual-pause window (P5), the same rule as ``spleef trials expire-paused``."""
     heartbeat_timeout_s: float = 120.0
+    host_loss_s: float = HOST_LOSS_S
+    """A host whose persisted heartbeat is older turns lost (TECH-DESIGN 7.5)."""
     cold_start_window_s: float = 3600.0
     cold_start_threshold: int = 3
     token_warn_days: int = 14
-    service_streams: frozenset[str] = frozenset({ALERT_STREAM, "endpoints"})
+    service_streams: frozenset[str] = frozenset({ALERT_STREAM, "endpoints", HOST_STREAM})
     """Event streams that belong to no batch."""
 
 
@@ -246,6 +249,20 @@ class Duties:
             for row in await self._stores.batches.list_all()
             if row.state == BatchState.RUNNING.value
         }
+
+    # -- hosts -------------------------------------------------------------------------
+
+    async def hosts_lost(self) -> None:
+        """Hosts silent past the loss window turn ``lost`` with a ``host.lost`` event.
+
+        Their trials are not moved here: a trial runs in the ``batch run`` process that serves
+        the host's gateway, which closes a lost host's tunnel so the trial fails there through
+        its own transitions; a run that died leaves its trials to ``abort-dead``.
+        """
+        inventory = HostInventory(
+            self._stores.hosts, self._stores.events, now=self._clock.now, actor=_ACTOR
+        )
+        await inventory.mark_silent_lost(self._cfg.host_loss_s)
 
     # -- alerts from rows --------------------------------------------------------------
 

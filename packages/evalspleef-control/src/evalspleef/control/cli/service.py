@@ -19,7 +19,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 import typer
 
-from evalspleef.control.leases import LeaseManager
 from evalspleef.control.probes.clock import SystemClock, iso_utc
 from evalspleef.control.service import (
     ALERT_STREAM,
@@ -130,13 +129,9 @@ async def _serve(
         if settings.providers_path is not None:
             # A live trial never outlives its TTL; the service owns no leases, so the
             # orphan age is the whole threshold.
-            lease_manager = LeaseManager(
-                ctx.providers,
-                ctx.lease_rows,
-                ctx.events,
+            lease_manager = ctx.orphan_reaper(
                 now=lambda: datetime.fromtimestamp(clock.now(), UTC),
-                default_ttl_s=orphan_after_s,
-                orphan_grace_s=0,
+                orphan_after_s=orphan_after_s,
             )
             endpoint_manager = ctx.endpoint_manager(clock=clock, idle_alert=alerts.endpoint_idle)
         else:
@@ -160,6 +155,7 @@ async def _serve(
             duties=[
                 Duty("project", 15.0, duties.project),
                 Duty("abort-dead", 15.0, duties.abort_dead),
+                Duty("hosts-lost", 15.0, duties.hosts_lost),
                 Duty("expire-tickets", 300.0, duties.expire_tickets),
                 Duty("refresh-endpoints", 60.0, duties.refresh_endpoints),
                 Duty("expire-paused", 60.0, duties.expire_paused),

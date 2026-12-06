@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import typer
+
+from evalspleef.control.store.hosts import HostInventory, HostMoveRefused
 
 from ._shared import (
     EVENTS_OPT,
@@ -41,7 +44,7 @@ def hosts_list(
     state_dir: Path | None = STATE_OPT,
     as_json: bool = JSON_OPT,
 ) -> None:
-    """List hosts reported by hostd agents."""
+    """List hosts registered by hostd agents, from any process (the persisted registry)."""
     run_coro(
         _hosts_list(
             models,
@@ -79,16 +82,29 @@ async def _hosts_list(
                         "instance": row.instance,
                         "state": row.state,
                         "last_heartbeat": row.last_heartbeat,
+                        "registered_at": row.registered_at,
+                        "hostd_version": row.hostd_version,
+                        "providers": row.info.get("providers", []),
                     }
                     for row in rows
                 ]
             )
         else:
             if not rows:
-                typer.echo("no hosts registered (hostd agents report heartbeats here)")
+                typer.echo("no hosts registered (hostd agents register with a batch run)")
             emit_table(
-                ["host", "instance", "state", "last heartbeat"],
-                [(row.host_id, row.instance, row.state, row.last_heartbeat or "-") for row in rows],
+                ["host", "instance", "state", "providers", "registered", "last heartbeat"],
+                [
+                    (
+                        row.host_id,
+                        row.instance or "-",
+                        row.state,
+                        ",".join(row.providers) or "-",
+                        row.registered_at or "-",
+                        row.last_heartbeat or "-",
+                    )
+                    for row in rows
+                ],
             )
         return EXIT_SUCCESS
 
@@ -133,9 +149,10 @@ async def _hosts_drain(
         models, providers, None, tasks_dir, templates_registry, store_url, events_url, state_dir
     )
     async with AppContext(settings) as ctx:
-        row = await ctx.hosts.get(host_id)
-        if row is None:
-            raise DomainError(f"no host {host_id!r}")
-        await ctx.hosts.update_state(host_id, "draining")
-        typer.echo(f"{host_id}  {row.state} -> draining")
+        inventory = HostInventory(ctx.hosts, ctx.events, now=time.time, actor="operator")
+        try:
+            await inventory.drain(host_id)
+        except HostMoveRefused as exc:
+            raise DomainError(str(exc)) from exc
+        typer.echo(f"{host_id}  active -> draining")
         return EXIT_SUCCESS

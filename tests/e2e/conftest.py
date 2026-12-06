@@ -42,6 +42,7 @@ FAKE_API_KEY = "e2e-fake-key"
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "e2e: end-to-end batch on real local Docker")
+    config.addinivalue_line("markers", "slow_agent: the scripted agent sleeps before acting")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -252,6 +253,12 @@ def _make_server(scripts: Mapping[str, AgentScript]) -> FakeOpenAIServer:
 @pytest.fixture(scope="session")
 def ref_scripts() -> Mapping[str, AgentScript]:
     return _build_ref_scripts()
+
+
+@pytest.fixture(scope="session")
+def server_factory() -> Callable[[Mapping[str, AgentScript]], FakeOpenAIServer]:
+    """``_make_server`` for scenarios whose scripted model follows scripts of their own."""
+    return _make_server
 
 
 @pytest.fixture(scope="session")

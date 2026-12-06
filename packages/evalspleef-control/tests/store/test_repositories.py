@@ -192,10 +192,12 @@ async def test_host_upsert_and_state(db: Database) -> None:
         last_heartbeat=NOW,
     )
     await repo.upsert(row)
-    await repo.update_state("host-1", "draining", last_heartbeat=LATER)
-    fetched = await repo.get("host-1")
-    assert fetched is not None and fetched.state == "draining"
-    assert fetched.last_heartbeat == LATER
+    assert await repo.get("host-1") == row
+    await repo.touch("host-1", state="active", last_heartbeat=LATER)
+    moved = await repo.move("host-1", "draining", from_states=("active",))
+    assert moved is not None and moved.state == "draining"
+    assert moved.last_heartbeat == LATER
+    assert await repo.move("host-1", "draining", from_states=("active",)) is None
 
 
 async def test_template_build_upsert(db: Database) -> None:

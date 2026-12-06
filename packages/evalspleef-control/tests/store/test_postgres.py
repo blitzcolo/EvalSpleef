@@ -38,7 +38,7 @@ from evalspleef.control.store import (
 from evalspleef.control.store import migrations as migrations_module
 from evalspleef.control.store.batches import BatchStateRepository, BatchStateRow
 from evalspleef.control.store.db import PostgresDatabase
-from evalspleef.control.store.repos import RoundRepository
+from evalspleef.control.store.repos import HostRepository, RoundRepository
 from evalspleef.testing.clock import FakeClock
 
 POSTGRES_IMAGE = "postgres:16"
@@ -344,8 +344,25 @@ async def test_migrating_a_populated_earlier_database_keeps_its_data(
         " VALUES (%s, %s, %s, %s, %s, %s)",
         ("web-001.m.s.e1.t01", 1, NOW, NOW, 7, json.dumps({"stop_reason": "completed"})),
     )
+    await db.execute(
+        "INSERT INTO host (host_id, instance, os, hw, hostd_version, state, last_heartbeat)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        ("mini-01", "remote-mini", "macos", "arm64", "0.1.0", "active", NOW),
+    )
 
-    assert await migrate(db) == ["0003_batch_scoped_trial_keys.sql", "0004_resident_service.sql"]
+    assert await migrate(db) == [
+        "0003_batch_scoped_trial_keys.sql",
+        "0004_resident_service.sql",
+        "0005_host_registry.sql",
+    ]
+    host = await HostRepository(db).get("mini-01")
+    assert host is not None
+    assert (host.state, host.last_heartbeat, host.registered_at, host.info) == (
+        "active",
+        NOW,
+        "",
+        {},
+    )
 
     scored = await TrialRepository(db).get("2026-10-b1", "web-001.m.s.e1.t01")
     assert scored is not None

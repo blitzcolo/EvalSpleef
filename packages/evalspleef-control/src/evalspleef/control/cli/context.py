@@ -33,9 +33,9 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -81,7 +81,7 @@ from evalspleef.control.observe.judging import (
 )
 from evalspleef.control.probes import ProbeRunner, ProbeTarget, report_from_row
 from evalspleef.control.probes.clock import Clock, SystemClock
-from evalspleef.control.providers import ProviderRegistry
+from evalspleef.control.providers import ProviderNotFoundError, ProviderRegistry
 from evalspleef.control.registry import ModelRegistry
 from evalspleef.control.scheduling import CapacitySpec, Scheduler, StaticMatcher, capacity_spec
 from evalspleef.control.secrets import (
@@ -116,6 +116,7 @@ from evalspleef.core.batch import BatchState
 from evalspleef.core.canary import CanaryRegistry
 from evalspleef.core.judge import JudgeClient
 from evalspleef.spi.environment import ExecutionEnvironment
+from evalspleef.spi.errors import SandboxLost
 from evalspleef.spi.gateway import GatewayAdmin, PriceSpec, TrialKey, UsageRecord
 from evalspleef.spi.isolation import InvariantEntry, IsolationProfile
 from evalspleef.spi.model import (
@@ -479,17 +480,25 @@ class _BridgedProvider(SandboxProvider):
             await close()
 
 
-def _waive_prose_probes(providers: ProviderRegistry) -> list[str]:
+def _waive_prose_probes(providers: ProviderRegistry, warnings: list[str]) -> list[str]:
     """Waive preflight probes (I1-I9) that an adapter only describes, so trials can preflight.
 
     A probe written as ``$ <command>`` runs in the sandbox; a described one cannot,
     and would fail every preflight. The waiver is loud, not silent: every preflight
     event records the waived invariants with this reason, and the freeze record
     carries them. Returns the instance names the waiver was applied to.
+
+    A dial-out host is reachable only from the process serving its hostd-gateway (``batch
+    run``); elsewhere its instance is left as is and the warning says so, so commands that
+    use no sandbox (``models register``) still run.
     """
     bridged: list[str] = []
     for name, instance in providers.sandbox_instances().items():
-        profile = instance.isolation_profile()
+        try:
+            profile = instance.isolation_profile()
+        except SandboxLost as exc:
+            warnings.append(f"{name}: unreachable from this process: {exc.message}")
+            continue
         invariants: dict[str, InvariantEntry] = {}
         changed = False
         for key, entry in profile.invariants.items():
@@ -524,6 +533,26 @@ def _waive_prose_probes(providers: ProviderRegistry) -> list[str]:
         providers._isolation_cache.clear()
         bridged.append(name)
     return bridged
+
+
+class _LocalSandboxes:
+    """The sandbox instances this process reaches itself; dial-out instances are left out."""
+
+    def __init__(self, registry: ProviderRegistry, dial_out: frozenset[str]) -> None:
+        self._registry = registry
+        self._dial_out = dial_out
+
+    def sandbox_instance(self, name: str) -> SandboxProvider:
+        if name in self._dial_out:
+            raise ProviderNotFoundError(f"instance {name!r} sits behind a dial-out hostd")
+        return self._registry.sandbox_instance(name)
+
+    def sandbox_instances(self) -> Mapping[str, SandboxProvider]:
+        return {
+            name: provider
+            for name, provider in self._registry.sandbox_instances().items()
+            if name not in self._dial_out
+        }
 
 
 class _LazyProbeRunner:
@@ -629,7 +658,7 @@ class AppContext:
         """The provider registry; instantiating adapters needs providers.yaml only."""
         if self._providers is None:
             self._providers = ProviderRegistry(self.providers_config(), self.secrets)
-            self.preflight_bridges = _waive_prose_probes(self._providers)
+            self.preflight_bridges = _waive_prose_probes(self._providers, self.preflight_warnings)
         return self._providers
 
     def environments(self) -> ProviderEnvironments:
@@ -733,6 +762,24 @@ class AppContext:
             templates=self.carrier_template,
             verify_root=self.verify_root(),
             gateway_url=public_url or self.settings.gateway_url or internal_url,
+        )
+
+    def orphan_reaper(self, *, now: Callable[[], datetime], orphan_after_s: int) -> LeaseManager:
+        """The resident service's reaper: every sandbox older than ``orphan_after_s`` is one.
+
+        Dial-out instances are left out: only the run serving their hostd-gateway reaches
+        them, and hostd's own TTL guard reclaims their expired sandboxes (TECH-DESIGN 7.5).
+        """
+        dial_out = frozenset(
+            name for names in self.providers_config().dial_out_hosts().values() for name in names
+        )
+        return LeaseManager(
+            _LocalSandboxes(self.providers, dial_out),
+            self.lease_rows,
+            self.events,
+            now=now,
+            default_ttl_s=orphan_after_s,
+            orphan_grace_s=0,
         )
 
     def verify_root(self) -> str:

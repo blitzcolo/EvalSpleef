@@ -65,6 +65,7 @@ from .context import (
     StoredEndpointStates,
 )
 from .errors import EXIT_DOMAIN, EXIT_SUCCESS, CliError, DomainError, UsageError
+from .hosts_gateway import serve_hostd_gateway
 
 __all__ = ["batch_app"]
 
@@ -362,7 +363,14 @@ async def _batch_run(
     settings = cli_settings(
         models, providers, batch, tasks_dir, templates_registry, store_url, events_url, state_dir
     )
-    async with AppContext(settings) as ctx:
+    # Dial-out hosts connect to the gateway this run serves, before any provider is built.
+    async with AppContext(settings) as ctx, serve_hostd_gateway(ctx) as missing_hosts:
+        for host_id in missing_hosts:
+            typer.secho(
+                f"warning: hostd host {host_id} did not dial in; its instances are unreachable",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
         check_account_urls(ctx)
         batch_config = ctx.load_batch_config()
         await _require_prices(ctx, batch_config)

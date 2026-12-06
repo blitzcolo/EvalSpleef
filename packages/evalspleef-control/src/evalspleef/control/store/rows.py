@@ -330,7 +330,7 @@ class ProviderInstanceRow:
 
 @dataclass(frozen=True)
 class HostRow:
-    """Local host inventory entry (``host``)."""
+    """Host inventory entry (``host``), the persisted hostd registry (TECH-DESIGN 7.5)."""
 
     host_id: str
     instance: str
@@ -339,6 +339,19 @@ class HostRow:
     hostd_version: str
     state: str
     last_heartbeat: str
+    registered_at: str = ""
+    info: dict[str, Any] = field(default_factory=dict)
+    """What the host reported at registration: machine, OS, providers and capabilities."""
+    requested_mode: str = ""
+    """``draining`` once an operator drained the host; it stands over the daemon's report."""
+
+    @property
+    def lost(self) -> bool:
+        return self.state == "lost"
+
+    @property
+    def providers(self) -> list[str]:
+        return [str(entry.get("name", "")) for entry in self.info.get("providers", [])]
 
     def params(self) -> tuple[Any, ...]:
         return (
@@ -349,6 +362,9 @@ class HostRow:
             self.hostd_version,
             self.state,
             self.last_heartbeat,
+            self.registered_at,
+            _json_dumps(self.info),
+            self.requested_mode,
         )
 
     @classmethod
@@ -361,6 +377,9 @@ class HostRow:
             hostd_version=str(row["hostd_version"]),
             state=str(row["state"]),
             last_heartbeat=str(row["last_heartbeat"]),
+            registered_at=str(row["registered_at"]),
+            info=dict(_json_loads(row["info"], {})),
+            requested_mode=str(row["requested_mode"]),
         )
 
 

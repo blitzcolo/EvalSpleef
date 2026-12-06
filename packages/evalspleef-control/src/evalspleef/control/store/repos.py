@@ -9,6 +9,9 @@ tables (``grade``, ``round``) append. All methods are async and take a
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
+from typing import Any
+
 from .db import INTEGRITY_ERRORS, Database
 from .rows import (
     ArtifactRow,
@@ -334,12 +337,26 @@ class ProviderInstanceRepository:
 
 
 class HostRepository:
-    """Local host inventory."""
+    """Host inventory; state moves go through :class:`~.hosts.HostInventory` with their events."""
 
-    _COLUMNS = ("host_id", "instance", "os", "hw", "hostd_version", "state", "last_heartbeat")
+    _COLUMNS = (
+        "host_id",
+        "instance",
+        "os",
+        "hw",
+        "hostd_version",
+        "state",
+        "last_heartbeat",
+        "registered_at",
+        "info",
+        "requested_mode",
+    )
 
     def __init__(self, db: Database) -> None:
         self._db = db
+
+    def transaction(self) -> AbstractAsyncContextManager[None]:
+        return self._db.transaction()
 
     async def upsert(self, row: HostRow) -> None:
         await self._db.execute(_upsert_sql("host", self._COLUMNS, "host_id"), row.params())
@@ -348,13 +365,35 @@ class HostRepository:
         row = await self._db.fetch_one("SELECT * FROM host WHERE host_id = %s", (host_id,))
         return HostRow.from_row(row) if row else None
 
-    async def update_state(
-        self, host_id: str, state: str, *, last_heartbeat: str | None = None
-    ) -> None:
+    async def touch(self, host_id: str, *, state: str, last_heartbeat: str) -> None:
         await self._db.execute(
             "UPDATE host SET state = %s, last_heartbeat = %s WHERE host_id = %s",
             (state, last_heartbeat, host_id),
         )
+
+    async def request_mode(self, host_id: str, mode: str) -> None:
+        await self._db.execute(
+            "UPDATE host SET requested_mode = %s WHERE host_id = %s", (mode, host_id)
+        )
+
+    async def move(
+        self,
+        host_id: str,
+        state: str,
+        *,
+        from_states: tuple[str, ...],
+        last_heartbeat: str | None = None,
+    ) -> HostRow | None:
+        """Compare-and-set: the moved row, or None when it was in no ``from_states`` (or its
+        heartbeat is no longer ``last_heartbeat``), so two processes never both move it."""
+        marks = ", ".join(["%s"] * len(from_states))
+        sql = f"UPDATE host SET state = %s WHERE host_id = %s AND state IN ({marks})"
+        params: list[Any] = [state, host_id, *from_states]
+        if last_heartbeat is not None:
+            sql += " AND last_heartbeat = %s"
+            params.append(last_heartbeat)
+        row = await self._db.fetch_one(sql + " RETURNING *", params)
+        return HostRow.from_row(row) if row else None
 
     async def list_all(self) -> list[HostRow]:
         rows = await self._db.fetch("SELECT * FROM host ORDER BY host_id")
