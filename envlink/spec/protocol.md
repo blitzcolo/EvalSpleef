@@ -170,7 +170,9 @@ bytes. R checks both limits and never parses the inner frame.
 
 Presence: R sends C `{"t": "peer", "env_id": "env-7", "online": false}` when the env connection
 goes away and `online: true` when one registers; it sends E `{"t": "peer", "sub_id": "u12",
-"online": false}` when a subscription's connection goes away.
+"online": false}` when a subscription's connection goes away. On `online: true` C sends `resume`
+on that connection even when its path is active: the new env connection may belong to a restarted E
+that knows nothing of C's path (R may replace an env connection without sending `online: false`).
 
 ### 4.5 Liveness and back-pressure
 
@@ -282,6 +284,7 @@ Kinds, C to E:
 | `fput.commit` | `rid` | `fput.done` |
 | `fput.abort` | `rid` | `fput.done` (`ok: false`, `code: aborted`) |
 | `fget` | `rid`, `path`, `off`, `max` | `data` frames |
+| `update` | `rid`, `path` (absolute; a file already written with `write_file`), `size`, `sha256` | `update.r` (section 5.10) |
 | `pty.*` | reserved, not implemented in version 1 | `error` `unknown_kind` |
 
 Kinds, E to C:
@@ -292,6 +295,7 @@ Kinds, E to C:
 | `fstat.r` | `rid`, `exists`, `size`, `dir` (bool), `sha256` (omitted for directories) |
 | `fput.r` | `rid`, `have` (bytes already on disk in the temporary file), `prefix_sha256` (of those bytes) |
 | `fput.done` | `rid`, `ok`, `code`, `msg`, `state_rev` |
+| `update.r` | `rid`, `sha256`, `agent_instance` |
 | `error` | `rid` (optional), `code`, `msg` |
 
 Every E-to-C control frame carries `state_rev`.
@@ -405,6 +409,19 @@ Codes: `unknown_kind`, `bad_request`, `unknown_rid`, `session_busy`, `unknown_se
 `fenced`, `causality`, `incarnation_changed`, `path_denied`, `not_found`, `target_busy`,
 `hash_mismatch`, `aborted`, `quota`, `internal`.
 
+### 5.10 Self-update
+
+E copies `path` next to its own executable and checks `size` and SHA-256 on the copy, never on
+`path` (which the run-as account owns). It then replaces its executable: on Unix it renames the
+copy over it and re-executes in the same process, so a container whose entry point is E keeps
+running; on Windows it renames the running file to `<name>.<agent_instance>.old`, moves the copy
+into place and ends with a service-specific error, so the service manager starts the new binary.
+Shims keep running and the new E adopts them (section 6.4). E answers `update.r` only when its own
+executable already has the requested SHA-256; C re-sends the request after the reset that the new
+`agent_instance` causes, so a repeated `rid` is idempotent without a stored record. Failures are
+`error` with `not_found`, `hash_mismatch` or `internal`. Old executables still held by a shim are
+deleted at a later start.
+
 ## 6. env-agent internals that the protocol depends on
 
 ### 6.1 State directory
@@ -414,8 +431,8 @@ limits:
 
 | Region | Content | Limit |
 | --- | --- | --- |
-| `meta/` | `session.json` (`session_id`, `epoch`, `state_rev`, `nonce`), `jobs/<rid>.json` (intent, start marker, end record, `event_acked`), `jobs/<rid>.lock`, the registry of temporary files | 16 MiB, held by a preallocated file where the region cannot be a separate mount |
-| `logs/` | per job and stream: a head file, a ring file and an index | 240 MiB in total, 64 MiB per job; the per-job cap shrinks with the remaining budget |
+| `meta/` | `session.json` (`session_id`, `epoch`, `state_rev`, `nonce`), `jobs/<rid>.json` (intent, start marker, end record, `event_acked`), `jobs/<rid>.lock`, the registry of temporary files, `profile.json` (Windows: the run-as profile load E holds, section 6.5) | 16 MiB, held by a preallocated file where the region cannot be a separate mount |
+| `logs/` | per job and stream: a head file, a ring file and an index | 240 MiB for the logs of jobs not reclaimed: a job whose shim lives counts with its cap, any other job with the bytes it holds; a new job's cap is half of what is left free, at most 64 MiB and at least 1 MiB, and only that floor can take the total past the budget |
 
 Writes to `meta/` go to a temporary file in the same directory, fsync, then rename.
 
@@ -485,6 +502,10 @@ The same rules hold on Windows; only the mechanisms differ.
 - Commands run as the run-as account (`ENVLINK_RUN_AS`), logged on with the password E keeps in
   `ENVLINK_RUN_AS_PASSWORD_FILE`; `env-agent account ensure` creates that standard local account
   with a random password. A start that cannot switch accounts fails (exit 127), never runs as E.
+- E loads the run-as account's profile once and holds it while it runs; shims only log the account
+  on, so a killed shim leaves no profile load behind. The load is recorded in `meta/profile.json`:
+  a clean stop unloads it, and an E that was killed or replaced by a self-update leaves the record
+  so the next E adopts that load instead of adding one.
 - Files E writes for a session get an access entry for the
   run-as account; a rename into place retries while the target is held open and then fails with
   `target_busy`.
