@@ -16,8 +16,8 @@ import pytest
 
 from evalspleef.control.taskpack import load_task_pack
 from evalspleef.control.trial.errors import CanaryInjectionError
+from evalspleef.control.trial.launch import workspace_paths
 from evalspleef.control.trial.prepare import lock_protected_paths, stage_workspace
-from evalspleef.control.trial.runner import _workspace_paths
 
 REPO = Path(__file__).resolve().parents[4]
 TOKEN = "CNRY-" + "a" * 8 + "-" + "b" * 8
@@ -33,7 +33,7 @@ def _stage(pack_root: Path, tmp_path: Path) -> object:
     pack = load_task_pack(pack_root)
     return stage_workspace(
         pack=pack,
-        workspace=_workspace_paths(pack),
+        workspace=workspace_paths(pack),
         trial_id="t1",
         token=TOKEN,
         scratch=tmp_path / "scratch",

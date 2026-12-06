@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from evalspleef.control.trial import CheatSignal
-from evalspleef.control.trial.runner import KEY_EXPIRY_BUFFER_S
+from evalspleef.control.trial.launch import KEY_EXPIRY_BUFFER_S
 from evalspleef.control.trial.testing import make_result
 from evalspleef.spi.runner import StopReason
 from evalspleef.testing.fake_gateway import TrialKeyRejected

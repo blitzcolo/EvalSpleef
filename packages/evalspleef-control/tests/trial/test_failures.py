@@ -18,8 +18,8 @@ from evalspleef.control.trial import (
     WorkspacePaths,
     classify_error,
 )
+from evalspleef.control.trial.launch import workspace_paths
 from evalspleef.control.trial.prepare import stage_workspace
-from evalspleef.control.trial.runner import _workspace_paths
 from evalspleef.control.trial.testing import ScriptedEvaluator, make_result
 from evalspleef.core.canary import CanaryRegistry
 from evalspleef.core.feedback import (
@@ -313,7 +313,7 @@ def test_canary_without_a_machine_readable_manifest_goes_into_the_first_entry_fi
 ) -> None:
     staged = stage_workspace(
         pack=prose_pack,
-        workspace=_workspace_paths(prose_pack),
+        workspace=workspace_paths(prose_pack),
         trial_id=TRIAL_ID,
         token=TOKEN,
         scratch=tmp_path / "scratch",

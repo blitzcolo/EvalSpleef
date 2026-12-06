@@ -2,10 +2,12 @@
 
 from .errors import (
     CanaryInjectionError,
+    ErrorVerdict,
     EvaluationTimeout,
     IdentityHygieneError,
     IsolationPreflightFailed,
     RunnerCrashed,
+    classify_error,
 )
 from .feedback_text import DefectMaterial, PackFeedbackWriter
 from .protocols import (
@@ -17,7 +19,7 @@ from .protocols import (
     RunnerFactory,
     TrialSetupResolver,
 )
-from .runner import ErrorVerdict, TrialRunner, classify_error
+from .runner import TrialRunner
 from .types import (
     Artifact,
     CheatSignal,

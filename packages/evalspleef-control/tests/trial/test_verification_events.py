@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from evalspleef.control.trial.runner import verification_events
+from evalspleef.control.trial.verification import verification_events
 from evalspleef.core.events import EventType
 from evalspleef.core.models import CheckKind, Evidence, EvidenceKind
 
