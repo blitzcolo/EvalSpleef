@@ -1,8 +1,9 @@
 """Tests for the native in-sandbox runners against a stub CLI in a MockSandbox.
 
-The stub emulates the ``--serve`` / ``--turn`` protocol the runner speaks and dumps
-its environment so the whitelist can be asserted. The real CLIs are not installed:
-these tests are not verified against the real Claude Code, Codex CLI or OpenCode.
+The stub emulates the base class's ``--serve`` / ``--turn`` protocol (Codex CLI,
+OpenCode) and dumps its environment so the whitelist can be asserted; these tests are
+not verified against the real Codex CLI or OpenCode. Claude Code's headless contract
+has its own fake in ``test_claude_code.py``.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from evalspleef.runners.native_shell import (
-    ClaudeCodeRunner,
     CodexCliRunner,
     NativeShellRunner,
     OpenCodeRunner,
@@ -23,7 +23,7 @@ from evalspleef.spi.runner import RunnerBudget, StopReason
 from evalspleef.spi.sandbox import Sandbox
 from evalspleef.testing.mock_sandbox import MockSandbox
 
-GATEWAY_URL = "http://gateway.test:8080"
+GATEWAY_URL = "http://gateway.test:8080/v1"  # runners get the data-plane root with /v1
 MODEL_ALIAS = "ep_x"
 
 # One stub serves all three CLIs; the runner passes only PATH/HOME plus the
@@ -38,6 +38,9 @@ case "$mode" in
   --turn)
     msgfile="$2"
     message=$(cat "$msgfile")
+    if echo "$message" | grep -q SLOW; then
+      exec sleep 30
+    fi
     if echo "$message" | grep -q FAIL; then
       echo "boom" >&2
       exit 3
@@ -108,34 +111,6 @@ async def read_env_dump(sandbox: Sandbox, home: str) -> dict[str, str]:
     return parse_env(await sandbox_file(sandbox, "/workspace/.spleef-env.dump"))
 
 
-async def test_claude_code_env_whitelist_and_config(sandbox: MockSandbox, stub_cli: Path) -> None:
-    runner = ClaudeCodeRunner(cli=str(stub_cli))
-    await start_native(runner, sandbox, trial_key="trial-key-claude")
-
-    turn = await runner.send("hello", deadline_s=30)
-    assert turn.stop_reason is StopReason.COMPLETED
-    assert turn.final_message == "stub turn done"
-
-    home = "/workspace/.spleef-native/claude-code-home"
-    env = await read_env_dump(sandbox, home)
-    assert env["ANTHROPIC_BASE_URL"] == GATEWAY_URL
-    assert env["ANTHROPIC_AUTH_TOKEN"] == "trial-key-claude"
-    assert env["ANTHROPIC_MODEL"] == MODEL_ALIAS
-    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
-    assert env["DISABLE_AUTOUPDATER"] == "1"
-    assert env["HOME"] == home
-    assert env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
-    # No other CLI's variables or extra secrets leak into the environment.
-    assert "SPLEEF_KEY" not in env
-    assert "CODEX_HOME" not in env
-    assert "ANTHROPIC_API_KEY" not in env
-    assert "OPENAI_API_KEY" not in env
-
-    settings = json.loads(await sandbox_file(sandbox, f"{home}/.claude/settings.json"))
-    assert settings == {"disabledTools": ["WebSearch"]}
-    await runner.stop()
-
-
 async def test_codex_config_and_env(sandbox: MockSandbox, stub_cli: Path) -> None:
     runner = CodexCliRunner(cli=str(stub_cli))
     await start_native(runner, sandbox, trial_key="trial-key-codex")
@@ -152,7 +127,7 @@ async def test_codex_config_and_env(sandbox: MockSandbox, stub_cli: Path) -> Non
     assert config["analytics"] == {"enabled": False}
     assert config["feedback"] == {"enabled": False}
     provider = config["model_providers"]["spleef"]
-    assert provider["base_url"] == f"{GATEWAY_URL}/v1"
+    assert provider["base_url"] == GATEWAY_URL
     assert provider["env_key"] == "SPLEEF_KEY"
     assert provider["wire_api"] == "chat"
 
@@ -177,7 +152,7 @@ async def test_opencode_config_and_env(sandbox: MockSandbox, stub_cli: Path) -> 
     assert config["update"] == "disable"
     provider = config["provider"]["spleef"]
     assert provider["npm"] == "@ai-sdk/openai-compatible"
-    assert provider["options"]["baseURL"] == f"{GATEWAY_URL}/v1"
+    assert provider["options"]["baseURL"] == GATEWAY_URL
     assert provider["options"]["apiKey"] == "{env:SPLEEF_KEY}"
     assert config["permission"] == {"websearch": "deny", "webfetch": "deny"}
 
@@ -189,8 +164,8 @@ async def test_opencode_config_and_env(sandbox: MockSandbox, stub_cli: Path) -> 
 
 
 async def test_stop_kills_cli_process_group(sandbox: MockSandbox, stub_cli: Path) -> None:
-    runner = ClaudeCodeRunner(cli=str(stub_cli))
-    await start_native(runner, sandbox, trial_key="trial-key-claude")
+    runner = CodexCliRunner(cli=str(stub_cli))
+    await start_native(runner, sandbox, trial_key="trial-key-codex")
     pgid = runner._pgid  # white-box check of the launched process
     assert pgid is not None
     alive = await sandbox.exec(["kill", "-0", str(pgid)])
@@ -225,7 +200,17 @@ async def test_result_marker_maps_stop_reasons(sandbox: MockSandbox, stub_cli: P
     await runner.stop()
 
 
+async def test_turn_past_its_deadline_maps_to_timeout(sandbox: MockSandbox, stub_cli: Path) -> None:
+    runner = CodexCliRunner(cli=str(stub_cli))
+    await start_native(runner, sandbox, trial_key="trial-key-codex")
+
+    turn = await runner.send("this is SLOW", deadline_s=1)
+
+    assert turn.stop_reason is StopReason.TIMEOUT
+    await runner.stop()
+
+
 async def test_send_before_start_raises(sandbox: MockSandbox, stub_cli: Path) -> None:
-    runner = ClaudeCodeRunner(cli=str(stub_cli))
+    runner = CodexCliRunner(cli=str(stub_cli))
     with pytest.raises(RuntimeError):
         await runner.send("hello", deadline_s=30)

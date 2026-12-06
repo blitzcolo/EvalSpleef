@@ -1,246 +1,179 @@
 """Native shell runners (``in-sandbox`` mode): Claude Code, Codex CLI, OpenCode.
 
-The CLI is preinstalled in the sandbox template and runs inside it; the only model
-egress is the gateway, authenticated with the per-trial key (TECH-DESIGN section
-8.3). The runner uploads a generated configuration, starts the CLI with a
-whitelisted environment (``env -i`` style: PATH, HOME and only the variables that
-CLI needs) and drives one turn per ``send``.
-
-Web search, telemetry and auto-update are disabled through each CLI's documented
-settings. The exact setting names were verified against the vendors' current
-documentation (source URLs in README.md) but are **not verified against the real
-CLIs** — no sandbox image with the real tools exists in this repository.
+Claude Code runs headless (``claude -p``) for real against the gateway's
+``/v1/messages``; Codex CLI and OpenCode still speak the base class's serve/turn
+protocol and are **not verified against the real CLIs**. Web search, telemetry and
+auto-update are disabled through each CLI's documented settings (sources in
+README.md). The ``gateway_url`` a runner receives is the data-plane root with the
+``/v1`` suffix.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-import shlex
-import tempfile
 import uuid
-from pathlib import Path
 
-from evalspleef.spi.runner import AgentRunner, RunnerBudget, ShellTurn, StopReason, TokenUsage
-from evalspleef.spi.sandbox import Sandbox
+from evalspleef.spi.runner import StopReason, TokenUsage
 
-from . import tracing
-from .common import Clock, SystemClock
+from .common import Clock
+from .native_base import (
+    SETSID_LAUNCHER,
+    WORKSPACE,
+    NativeShellRunner,
+    TurnOutcome,
+)
 
-WORKSPACE = "/workspace"
+__all__ = [
+    "CLAUDE_CODE_VERSION",
+    "WORKSPACE",
+    "ClaudeCodeRunner",
+    "CodexCliRunner",
+    "NativeShellRunner",
+    "OpenCodeRunner",
+]
 
-# Output contract between the runner and the in-sandbox CLI: the last line of a
-# turn's stdout may carry ``SPLEEF_RESULT {json}`` with keys ``stop_reason`` and
-# ``message``. Without the marker the runner maps exit code 0 to ``completed``
-# with the raw stdout as the final message, and a non-zero exit to ``crash``.
-RESULT_MARKER = "SPLEEF_RESULT "
+#: The Claude Code release the templates install (templates/*/Dockerfile pin the same
+#: version); ``ClaudeCodeRunner.start`` refuses a sandbox with any other.
+CLAUDE_CODE_VERSION = "2.1.318"
+
+# Every model slot Claude Code may call (main loop, background/small-fast calls,
+# subagents) points at the trial's model alias, so no request names another model.
+_CLAUDE_MODEL_VARS = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+)
+
+# Records the turn's process group leader (the shell that execs claude) in the pid
+# file, then runs claude with the round message on stdin.
+_CLAUDE_TURN_SCRIPT = 'echo $$ >"$1"; msg=$2; shift 2; exec "$@" <"$msg"'
 
 
-class NativeShellRunner(AgentRunner):
-    """Base class for in-sandbox native shells."""
-
-    supported_modes = frozenset({"in-sandbox"})
-    version = "0.1.0"
-
-    #: Executable name inside the sandbox template.
-    cli: str = ""
-
-    def __init__(
-        self,
-        *,
-        clock: Clock | None = None,
-        cli: str | None = None,
-        serve_args: tuple[str, ...] = ("--serve",),
-        turn_args: tuple[str, ...] = ("--turn",),
-    ) -> None:
-        self._clock: Clock = clock if clock is not None else SystemClock()
-        if cli is not None:
-            self.cli = cli
-        if not self.cli:
-            raise ValueError("cli executable is not set")
-        self._serve_args = serve_args
-        self._turn_args = turn_args
-        self._sandbox: Sandbox | None = None
-        self._gateway_url = ""
-        self._trial_key = ""
-        self._model_alias = ""
-        self._home = ""
-        self._pgid: int | None = None
-        self._started = False
-
-    # -- per-CLI contract ---------------------------------------------------------
-
-    def cli_env(self) -> dict[str, str]:
-        """CLI-specific environment variables; merged into the whitelist."""
-        raise NotImplementedError
-
-    def config_files(self) -> dict[str, str]:
-        """Remote path -> content for the generated configuration files."""
-        raise NotImplementedError
-
-    # -- AgentRunner -----------------------------------------------------------------
-
-    async def start(
-        self,
-        sandbox: Sandbox,
-        *,
-        gateway_url: str,
-        trial_key: str,
-        model_alias: str,
-        instruction: str,
-        budget: RunnerBudget,
-    ) -> None:
-        del instruction, budget  # the CLI reads the task from its own session
-        self._sandbox = sandbox
-        self._gateway_url = gateway_url
-        self._trial_key = trial_key
-        self._model_alias = model_alias
-        self._home = f"{WORKSPACE}/.spleef-native/{self.name}-home"
-        for remote, content in self.config_files().items():
-            await self._upload_text(remote, content)
-        serve_out = f".spleef-native/{self.name}-home/serve.log"
-        # setsid makes the CLI its own process group leader where available
-        # (Linux templates), so stop() can kill the whole group; elsewhere the
-        # fallback in stop() kills the recorded pid directly.
-        launcher = 'if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; else exec "$@"; fi'
-        command = (
-            f"nohup sh -c {shlex.quote(launcher)} spleef-launch "
-            f"{shlex.join([self.cli, *self._serve_args])} "
-            f">{shlex.quote(serve_out)} 2>&1 </dev/null & echo $!"
-        )
-        launched = await sandbox.exec(
-            command,
-            cwd=WORKSPACE,
-            user="agent",
-            env=self.whitelist_env(),
-            timeout_s=30,
-        )
-        if launched.exit_code != 0:
-            raise RuntimeError(
-                f"failed to launch {self.cli}: {launched.stderr.decode('utf-8', errors='replace')}"
-            )
-        try:
-            self._pgid = int(launched.stdout.decode("utf-8", errors="replace").strip())
-        except ValueError as exc:
-            raise RuntimeError(f"failed to parse {self.cli} pid from: {launched.stdout!r}") from exc
-        self._started = True
-
-    async def send(self, message: str, *, deadline_s: int) -> ShellTurn:
-        if not self._started or self._sandbox is None:
-            raise RuntimeError("runner is not started")
-        turn_start = self._clock.now()
-        # The message file path is passed to the CLI as an exec argument; sandboxes
-        # that remap the workspace only translate cwd, so the argument stays
-        # relative to /workspace (the turn exec's cwd).
-        with tracing.tracer().start_as_current_span(
-            "runner.turn", attributes=tracing.turn_attributes(self.name, self._sandbox)
-        ) as turn_span:
-            message_file = f".spleef-native/{self.name}-home/turn-{uuid.uuid4().hex}.txt"
-            await self._upload_text(f"{WORKSPACE}/{message_file}", message)
-            argv = [self.cli, *self._turn_args, message_file]
-            result = await self._sandbox.exec(
-                argv,
-                cwd=WORKSPACE,
-                user="agent",
-                env=self.whitelist_env(),
-                timeout_s=max(1, deadline_s),
-            )
-            duration = self._clock.now() - turn_start
-            stdout = result.stdout.decode("utf-8", errors="replace")
-            stderr = result.stderr.decode("utf-8", errors="replace")
-            stop, final_message = self._parse_result(stdout, stderr, result.exit_code)
-            turn_span.set_attribute("runner.stop_reason", str(stop))
-        return ShellTurn(
-            stop_reason=stop,
-            final_message=final_message,
-            steps=1,
-            usage=TokenUsage(),
-            cost_usd=0.0,
-            duration_s=duration,
-            trace_ref=None,
-        )
-
-    async def stop(self) -> None:
-        """Idempotent: kill the CLI process group started by ``start``."""
-        if not self._started:
-            return
-        self._started = False
-        sandbox = self._sandbox
-        pgid = self._pgid
-        self._pgid = None
-        if sandbox is None or pgid is None:
-            return
-        # Kill the process group first (setsid launch); fall back to the plain
-        # pid for sandboxes where the CLI could not become a group leader.
-        command = (
-            f"kill -TERM -{pgid} 2>/dev/null || kill -TERM {pgid} 2>/dev/null; "
-            f"kill -KILL -{pgid} 2>/dev/null || kill -KILL {pgid} 2>/dev/null; true"
-        )
-        await sandbox.exec(command, cwd=WORKSPACE, user="agent", timeout_s=10)
-
-    # -- helpers ----------------------------------------------------------------------
-
-    def whitelist_env(self) -> dict[str, str]:
-        """The ``env -i`` style whitelist: PATH, HOME plus CLI-specific variables."""
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": self._home}
-        env.update(self.cli_env())
-        return env
-
-    def _parse_result(
-        self, stdout: str, stderr: str, exit_code: int
-    ) -> tuple[StopReason, str | None]:
-        for line in reversed(stdout.splitlines()):
-            if line.startswith(RESULT_MARKER):
-                try:
-                    payload = json.loads(line[len(RESULT_MARKER) :])
-                except json.JSONDecodeError:
-                    break
-                stop_raw = payload.get("stop_reason", "completed")
-                try:
-                    stop = StopReason(str(stop_raw))
-                except ValueError:
-                    stop = StopReason.CRASH
-                message = payload.get("message")
-                return stop, str(message) if message is not None else None
-        if exit_code == 0:
-            text = stdout.strip()
-            return StopReason.COMPLETED, text if text else None
-        return StopReason.CRASH, stderr.strip() or stdout.strip() or None
-
-    async def _upload_text(self, remote: str, content: str) -> None:
-        sandbox = self._sandbox
-        if sandbox is None:
-            raise RuntimeError("runner is not started")
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as handle:
-            handle.write(content)
-            local = Path(handle.name)
-        try:
-            await sandbox.upload(local, remote)
-        finally:
-            await asyncio.to_thread(local.unlink, missing_ok=True)
+def _origin(gateway_url: str) -> str:
+    """The gateway root without ``/v1``: Claude Code appends ``/v1/messages`` itself."""
+    root = gateway_url.rstrip("/")
+    return root[: -len("/v1")] if root.endswith("/v1") else root
 
 
 class ClaudeCodeRunner(NativeShellRunner):
-    """Claude Code (``claude``) speaking the ``anthropic_messages`` protocol."""
+    """Claude Code (``claude``) speaking the ``anthropic_messages`` protocol.
+
+    Each round is one ``claude -p --output-format json`` exec in its own process
+    group; rounds share one conversation through ``--session-id`` / ``--resume``.
+    """
 
     name = "claude-code"
     required_protocol = "anthropic_messages"
     cli = "claude"
+    cli_version = CLAUDE_CODE_VERSION
+    version = f"{NativeShellRunner.version}+cli.{CLAUDE_CODE_VERSION}"
+
+    def __init__(self, *, clock: Clock | None = None, cli: str | None = None) -> None:
+        super().__init__(clock=clock, cli=cli)
+        self._session_id = str(uuid.uuid4())
+        self._turns = 0
+
+    @property
+    def _pid_file(self) -> str:
+        return f"{self.home_rel}/turn.pid"
 
     def cli_env(self) -> dict[str, str]:
         return {
-            "ANTHROPIC_BASE_URL": self._gateway_url,
+            "ANTHROPIC_BASE_URL": _origin(self._gateway_url),
             "ANTHROPIC_AUTH_TOKEN": self._trial_key,
-            "ANTHROPIC_MODEL": self._model_alias,
-            # Disables auto-updates, telemetry and error reporting (official env vars).
+            **dict.fromkeys(_CLAUDE_MODEL_VARS, self._model_alias),
+            # Auto-update, telemetry, error reporting and feedback calls are off; the
+            # explicit variables keep that true if the umbrella switch changes meaning.
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "DISABLE_AUTOUPDATER": "1",
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "1",
+            # Beta request fields the gateway's protocol conversion does not translate.
+            "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         }
 
     def config_files(self) -> dict[str, str]:
-        # Disables the built-in WebSearch tool (settings key ``disabledTools``).
-        settings = {"disabledTools": ["WebSearch"]}
+        # WebSearch is a server-side Anthropic tool and WebFetch calls out on its own;
+        # neither may run in an evaluation sandbox.
+        settings = {"permissions": {"deny": ["WebSearch", "WebFetch"]}}
         return {f"{self._home}/.claude/settings.json": json.dumps(settings, indent=2)}
+
+    async def _launch(self) -> None:
+        """No daemon: check the installed CLI is the pinned release ``trial.versions`` names."""
+        result = await self._require_sandbox().exec(
+            [self.cli, "--version"],
+            cwd=WORKSPACE,
+            user="agent",
+            env=self.whitelist_env(),
+            timeout_s=60,
+        )
+        output = result.stdout.decode("utf-8", errors="replace").split()
+        found = output[0] if result.exit_code == 0 and output else None
+        if found != self.cli_version:
+            detail = result.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(
+                f"{self.cli} in the sandbox is {found or 'unavailable'}, the runner pins "
+                f"{self.cli_version}" + (f": {detail}" if detail else "")
+            )
+
+    def next_turn_argv(self, message_file: str) -> list[str]:
+        session = ["--session-id" if self._turns == 0 else "--resume", self._session_id]
+        self._turns += 1
+        return [
+            "sh",
+            "-c",
+            SETSID_LAUNCHER,
+            "spleef-launch",
+            "sh",
+            "-c",
+            _CLAUDE_TURN_SCRIPT,
+            "spleef-turn",
+            self._pid_file,
+            message_file,
+            self.cli,
+            "-p",
+            "--output-format",
+            "json",
+            "--model",
+            self._model_alias,
+            "--dangerously-skip-permissions",
+            *session,
+        ]
+
+    def parse_turn(self, stdout: str, stderr: str, exit_code: int) -> TurnOutcome:
+        lines = stdout.strip().splitlines()
+        try:
+            payload = json.loads(lines[-1]) if lines else None
+        except json.JSONDecodeError:
+            payload = None
+        if not isinstance(payload, dict) or payload.get("type") != "result":
+            detail = stderr.strip() or stdout.strip() or f"{self.cli} exited with {exit_code}"
+            return TurnOutcome(StopReason.CRASH, detail)
+        raw_usage = payload.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
+        result = payload.get("result")
+        message = result if isinstance(result, str) and result else None
+        succeeded = payload.get("subtype") == "success" and not payload.get("is_error")
+        num_turns = payload.get("num_turns")
+        return TurnOutcome(
+            StopReason.COMPLETED if succeeded else StopReason.CRASH,
+            message if succeeded else message or str(payload.get("subtype")),
+            steps=num_turns if isinstance(num_turns, int) and num_turns > 0 else 1,
+            usage=TokenUsage(
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_tokens=int(usage.get("cache_read_input_tokens") or 0),
+            ),
+        )
+
+    def _kill_target(self) -> str | None:
+        if self._turns == 0:
+            return None
+        return f'"$(cat {self._pid_file} 2>/dev/null)"'
 
 
 class CodexCliRunner(NativeShellRunner):
@@ -270,7 +203,7 @@ enabled = false
 
 [model_providers.spleef]
 name = "Spleef Gateway"
-base_url = {json.dumps(f"{self._gateway_url}/v1")}
+base_url = {json.dumps(self._gateway_url)}
 env_key = "SPLEEF_KEY"
 wire_api = "chat"
 """
@@ -300,7 +233,7 @@ class OpenCodeRunner(NativeShellRunner):
                     "npm": "@ai-sdk/openai-compatible",
                     "name": "Spleef Gateway",
                     "options": {
-                        "baseURL": f"{self._gateway_url}/v1",
+                        "baseURL": self._gateway_url,
                         "apiKey": "{env:SPLEEF_KEY}",
                     },
                     "models": {self._model_alias: {"name": self._model_alias}},

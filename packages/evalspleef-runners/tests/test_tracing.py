@@ -18,7 +18,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.util._once import Once
 
-from evalspleef.runners.native_shell import ClaudeCodeRunner
+from evalspleef.runners.native_shell import CodexCliRunner
 from evalspleef.runners.unified_shell import UnifiedShellRunner
 from evalspleef.spi.runner import StopReason
 from evalspleef.testing.fake_openai import FakeOpenAIServer
@@ -159,14 +159,14 @@ async def test_model_call_sends_traceparent_and_the_gateway_joins_the_trace(
 async def test_native_shell_turn_span(
     spans: InMemorySpanExporter, sandbox: MockSandbox, stub_cli: Any
 ) -> None:
-    runner = ClaudeCodeRunner(cli=str(stub_cli))
-    await start_native(runner, sandbox, trial_key="trial-key-claude")
+    runner = CodexCliRunner(cli=str(stub_cli))
+    await start_native(runner, sandbox, trial_key="trial-key-codex")
     turn = await runner.send("hello", deadline_s=30)
     await runner.stop()
     assert turn.stop_reason is StopReason.COMPLETED
 
     (turn_span,) = by_name(spans, "runner.turn")
     attributes = dict(turn_span.attributes or {})
-    assert attributes["runner"] == "claude-code"
+    assert attributes["runner"] == "codex-cli"
     assert attributes["trial_id"] == "t1"
     assert attributes["runner.stop_reason"] == "completed"

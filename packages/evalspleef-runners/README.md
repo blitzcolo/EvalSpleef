@@ -53,32 +53,58 @@ reporting.
 
 ## Native shells (in-sandbox)
 
-`NativeShellRunner.start()` uploads the generated CLI configuration into the
-sandbox and starts the CLI in the background with a whitelisted environment
+`NativeShellRunner.start()` (`native_base.py`) uploads the generated CLI
+configuration into the sandbox; every CLI runs with a whitelisted environment
 (`env -i` style: only `PATH`, `HOME` and the variables that specific CLI needs —
 the per-trial key is the only credential, per FR-ISO-03). `send()` uploads the
-round message and runs one turn of the CLI; the last stdout line
-`SPLEEF_RESULT {"stop_reason": ..., "message": ...}` is parsed when present,
-otherwise exit code 0 maps to `completed` (raw stdout as the final message) and a
-non-zero exit to `crash`. `stop()` kills the CLI process group (the launcher uses
-`setsid` where available, with a plain-pid fallback).
+round message and runs one turn; a turn past its deadline is `timeout`. `stop()`
+kills the CLI's process group (`setsid` where available, with a plain-pid
+fallback). The `gateway_url` a runner gets is the data-plane root with `/v1`.
 
-The serve/turn flags (`--serve` / `--turn`) are the runner's own protocol
-abstraction for what real CLIs do interactively; **not verified against the real
-CLIs**.
+### Claude Code (one real trial, 2026-12-06)
+
+Run for real on local Docker with DeepSeek through the gateway's `/v1/messages`
+conversion: completed, hard gates and hidden tests passed. That run used a scratch
+copy of logic-001 allowing `in-sandbox` and an HTTPS front for the gateway (see
+PLAN.md for what that leaves unverified).
+
+The template installs Claude Code at a pinned release (`CLAUDE_CODE_VERSION` in
+`native_shell.py`, the same `ARG` in `templates/logic-001/Dockerfile`). `start()`
+runs `claude --version` and refuses any other release, so the version that
+`trial.versions.shell_version` records (`claude-code@0.1.0+cli.<version>`, from
+`ClaudeCodeRunner.version`) is the one that ran. Each round is one
+`claude -p --output-format json --model <alias> --dangerously-skip-permissions`
+exec, the round message on stdin, in its own process group (the group leader's
+pid goes to `turn.pid` for `stop()`); rounds share one conversation through
+`--session-id` on the first round and `--resume` afterwards. The `result` JSON
+maps to `completed` (`subtype: success`, not `is_error`) or `crash`, with
+`num_turns` as steps and the reported token usage; cost stays 0 because the
+gateway's ledger is authoritative.
+
+Model traffic: `ANTHROPIC_BASE_URL` is the gateway origin (Claude Code appends
+`/v1/messages`), `ANTHROPIC_AUTH_TOKEN` the trial key, and every model slot
+(`ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS,FABLE}_MODEL`,
+`CLAUDE_CODE_SUBAGENT_MODEL`) names the trial's alias, so background and subagent
+calls hit the same endpoint. Side traffic is off:
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_AUTOUPDATER`,
+`DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, and
+`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` (beta request fields the protocol
+conversion does not translate); settings.json denies `WebSearch` and `WebFetch`.
+The egress proxy is still the enforcement: the sandbox can reach only the gateway.
+
+### Codex CLI and OpenCode (stub-only)
+
+They still speak the base class's own serve/turn protocol (`<cli> --serve`, then
+`<cli> --turn <message-file>` per round, with an optional last stdout line
+`SPLEEF_RESULT {"stop_reason": ..., "message": ...}`); **not verified against the
+real CLIs**.
 
 ### Disabling web search, telemetry and auto-update
 
-Setting names below were checked against the vendors' current documentation on
-2026-11-07. They are **not verified against the real CLIs** — no sandbox image
-with the real tools exists in this repository:
+Codex CLI and OpenCode setting names were checked against the vendors' current
+documentation on 2026-11-07 and are **not verified against the real CLIs**
+(Claude Code's are above, checked against the 2.1.318 binary):
 
-- **Claude Code** — env vars `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` /
-  `ANTHROPIC_MODEL`; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (disables
-  auto-updates, telemetry, error reporting), `DISABLE_AUTOUPDATER=1`;
-  settings.json `disabledTools: ["WebSearch"]`.
-  Sources: <https://code.claude.com/docs/en/env-vars>,
-  <https://code.claude.com/docs/en/settings-reference>.
 - **Codex CLI** — `~/.codex/config.toml` with `model_provider = "spleef"` and a
   `[model_providers.spleef]` entry (`base_url`, `env_key = "SPLEEF_KEY"`,
   `wire_api`); `web_search = false`, `check_for_update_on_startup = false`,
