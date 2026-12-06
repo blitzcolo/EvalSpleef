@@ -189,6 +189,7 @@ class Evaluator:
             judge_consistency=consistency,
             judge_samples=samples,
             judge_votes=() if judge_run is None else judge_run.item_votes,
+            export_tree=export.tree,
         )
 
     async def _verify(

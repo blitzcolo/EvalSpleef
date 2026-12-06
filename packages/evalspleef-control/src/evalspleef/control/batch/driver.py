@@ -469,7 +469,14 @@ class BatchDriver:
                 )
                 return _handle(verifier)
 
-            leases = TrialLeases(_handle(agent), open_verifier)
+            async def extend_agent(seconds: int) -> float:
+                return await self._leases.extend(agent, seconds, reason="manual_interrupt")
+
+            leases = TrialLeases(
+                _handle(agent),
+                open_verifier,
+                extend_agent=extend_agent if self._leases.can_extend(agent) else None,
+            )
             return await self._race_host_loss(trial, leases, grant)
 
     async def _race_host_loss(

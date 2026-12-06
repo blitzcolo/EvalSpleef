@@ -190,6 +190,12 @@ class TracedSandbox(_SpanMixin, Sandbox):
         with self._start_span("destroy", self._inner):
             await self._inner.destroy()
 
+    async def extend_lifetime(self, expires_at: float) -> None:
+        # The wrapper must forward every SPI method, or the base default would refuse a
+        # capability the wrapped carrier actually has (found by the interrupt e2e).
+        with self._start_span("extend_lifetime", self._inner):
+            await self._inner.extend_lifetime(expires_at)
+
     async def snapshot(self, name: str) -> str:
         with self._start_span("snapshot", self._inner):
             return await self._inner.snapshot(name)

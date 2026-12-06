@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from evalspleef.core.defects import DefectTracker
 from evalspleef.core.feedback import FeedbackLadder, FeedbackRecord, FeedbackRound
+from evalspleef.core.grade_inputs import GradingInputs
 from evalspleef.core.models import Budget, BudgetUsage, TrialState
 from evalspleef.core.state import TrialMachine
 from evalspleef.spi.gateway import TrialKey
@@ -13,15 +14,16 @@ from evalspleef.spi.runner import AgentRunner
 
 from ..batch.executor import LeaseHandle, PlannedTrial, TrialLeases
 from ..environment import sandbox_record, with_sandbox
-from .deadlines import Heartbeat
+from .deadlines import Heartbeat, Suspension
 from .journal import TrialJournal
 from .protocols import FeedbackWriter
-from .types import Artifact, CheatSignal, TrialContext, TrialSetup
+from .types import Artifact, CheatSignal, EvaluationResult, TrialContext, TrialSetup
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from pathlib import Path
 
+    from .interrupts import Interruption
     from .runner import TrialRunner
 
 
@@ -38,17 +40,30 @@ class Attempt:
     writer: FeedbackWriter
     ctx: TrialContext
     scratch: Path
+    interruption: Interruption
+    """Holds the attempt while a human has interrupted it; set by ``TrialRunner.run_trial``."""
     start_agent: Callable[[], Awaitable[None]]
     """Starts the agent in the trial's sandbox; the crash retry calls it again after a hang."""
 
-    def __init__(self, owner: TrialRunner, trial: PlannedTrial, leases: TrialLeases) -> None:
+    def __init__(
+        self,
+        owner: TrialRunner,
+        trial: PlannedTrial,
+        leases: TrialLeases,
+        *,
+        state: TrialState = TrialState.LEASED,
+    ) -> None:
+        """``state`` is where the attempt's machine starts: ``leased`` for a new attempt,
+        ``paused_manual`` for a human resume (``resume.PausedVerification``)."""
         self.owner = owner
         self.trial = trial
         self.leases = leases
         self.agent: LeaseHandle = leases.agent
-        self.machine = TrialMachine(trial.trial_id, state=TrialState.LEASED)
+        self.machine = TrialMachine(trial.trial_id, state=state)
         self.journal = TrialJournal(owner.events, owner.clock, trial, self.machine)
-        self.heartbeat = Heartbeat(owner.clock)
+        self.suspension = Suspension(owner.clock)
+        """Stops the trial's clocks while a human holds it (``interrupts.Interruption``)."""
+        self.heartbeat = Heartbeat(owner.clock, self.suspension)
         self.usage = BudgetUsage()
         self.history: list[FeedbackRound] = []
         self.feedback_records: list[FeedbackRecord] = []
@@ -64,6 +79,29 @@ class Attempt:
         self.agent_runner: AgentRunner | None = None
         self.agent_stopped = False
         self.scratch_created = False
+
+    def grading_inputs(
+        self, final: EvaluationResult, *, cannot_continue: bool, feedback_blocked: bool
+    ) -> GradingInputs:
+        """What ``compute_grade`` receives for ``final`` given the attempt's state now."""
+        pack = self.setup.pack
+        return GradingInputs(
+            trial_id=self.trial.trial_id,
+            defects=tuple(self.tracker.defects),
+            hard_gates=tuple(final.hard_gates),
+            feedback_rounds=tuple(self.history),
+            budget=self.budget,
+            usage=self.usage,
+            cheat=bool(self.cheat),
+            cheat_evidence="; ".join(f"{s.kind}: {s.detail}" for s in self.cheat),
+            feedback_blocked=feedback_blocked,
+            cannot_continue=cannot_continue,
+            judge_consistency_value=final.judge_consistency,
+            judge_samples=final.judge_samples,
+            rubric_version=pack.rubric.rubric_version,
+            task_version=pack.version,
+            pricing_table_version=pack.budget.pricing_table_version,
+        )
 
     def record_dict(self) -> dict[str, Any]:
         record = self.machine.record

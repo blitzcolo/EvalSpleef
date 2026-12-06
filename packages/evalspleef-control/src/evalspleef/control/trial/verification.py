@@ -18,6 +18,8 @@ from ..taskpack.models import TaskPack
 from .attempt import Attempt
 from .journal import iso
 from .observation import Observation
+from .resume import PausedVerification
+from .retained import retain_evidence
 from .terminal import Terminal
 from .types import EvaluationResult
 
@@ -113,6 +115,8 @@ class Verification:
         await self.observation.note_cheat("final", final.cheat_signals)
         if final.artifacts:
             attempt.artifacts = list(final.artifacts)
+        # Spent whether or not the verification concludes; a pause records it too.
+        usage.judge_cost_usd += final.judge_cost_usd
         verifier = attempt.leases.verifier
         verifier_id = verifier.lease_id if verifier is not None else final.verifier_lease_id
         if verifier_id is not None and verifier_id == attempt.agent.lease_id:
@@ -129,13 +133,17 @@ class Verification:
         for event_type, payload in verification_events(attempt.setup.pack, final):
             await journal.emit(event_type, payload)
 
+        # Taken before the verdicts are folded in: a human resume folds its own verdicts here.
+        paused = PausedVerification.capture(
+            attempt, final, cannot_continue=cannot_continue, feedback_blocked=feedback_blocked
+        )
         reasons = list(final.manual_reasons)
         if final.inconclusive_item_ids:
             reasons.append("inconclusive rubric items: " + ", ".join(final.inconclusive_item_ids))
         if not final.hard_gates:
             reasons.append("the evaluator reported no hard gates")
         if reasons:
-            return await self.terminal.pause(reasons)
+            return await self._pause(reasons, paused, final)
 
         if set(final.failing_item_ids) != attempt.last_failing:
             tracker.observe(
@@ -144,30 +152,14 @@ class Verification:
                 evidence=final.failing_evidence,
                 partial_item_ids=final.partial_item_ids,
             )
-        usage.judge_cost_usd += final.judge_cost_usd
-        pack = attempt.setup.pack
-        inputs = GradingInputs(
-            trial_id=attempt.trial.trial_id,
-            defects=tuple(tracker.defects),
-            hard_gates=tuple(final.hard_gates),
-            feedback_rounds=tuple(attempt.history),
-            budget=attempt.budget,
-            usage=usage,
-            cheat=bool(attempt.cheat),
-            cheat_evidence="; ".join(f"{s.kind}: {s.detail}" for s in attempt.cheat),
-            feedback_blocked=feedback_blocked,
-            cannot_continue=cannot_continue,
-            judge_consistency_value=final.judge_consistency,
-            judge_samples=final.judge_samples,
-            rubric_version=pack.rubric.rubric_version,
-            task_version=pack.version,
-            pricing_table_version=pack.budget.pricing_table_version,
+        inputs = attempt.grading_inputs(
+            final, cannot_continue=cannot_continue, feedback_blocked=feedback_blocked
         )
         outcome = inputs.grade(decided_at=iso(attempt.owner.clock.now()))
         grade = outcome.grade
         if grade is None:
-            return await self.terminal.pause(
-                list(outcome.manual_reasons) or ["no grade produced"], inputs=inputs
+            return await self._pause(
+                list(outcome.manual_reasons) or ["no grade produced"], paused, final, inputs=inputs
             )
         await journal.advance(
             "score",
@@ -185,6 +177,20 @@ class Verification:
         )
         record_grade(attempt.machine.record, grade)
         return await self._scan_canary()
+
+    async def _pause(
+        self,
+        reasons: list[str],
+        paused: PausedVerification,
+        final: EvaluationResult,
+        *,
+        inputs: GradingInputs | None = None,
+    ) -> TrialOutcome:
+        attempt = self.attempt
+        evidence = await retain_evidence(final, attempt.owner.retain_root, attempt.trial)
+        return await self.terminal.pause(
+            reasons, inputs=inputs, resume=paused.with_evidence(evidence)
+        )
 
     async def _scan_canary(self) -> TrialOutcome:
         """Look for any trial's token in this trial's artifacts and transcript (invariant I13)."""

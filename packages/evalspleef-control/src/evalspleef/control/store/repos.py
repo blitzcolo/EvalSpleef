@@ -450,6 +450,7 @@ class SandboxLeaseRepository:
         "created_at",
         "destroyed_at",
         "reaped",
+        "expires_at",
     )
 
     def __init__(self, db: Database) -> None:
@@ -460,7 +461,7 @@ class SandboxLeaseRepository:
             await self._db.execute(
                 "INSERT INTO sandbox_lease (lease_id, batch_id, trial_id, role, provider_instance, "
                 "host_id, template_kind, template_ref, template_digest, created_at, destroyed_at, "
-                "reaped) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "reaped, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 row.params(),
             )
         except INTEGRITY_ERRORS as exc:
@@ -485,6 +486,20 @@ class SandboxLeaseRepository:
             "UPDATE sandbox_lease SET destroyed_at = %s, reaped = %s WHERE lease_id = %s",
             (destroyed_at, 1 if reaped else 0, lease_id),
         )
+
+    async def extend(self, lease_id: str, expires_at: str) -> None:
+        await self._db.execute(
+            "UPDATE sandbox_lease SET expires_at = %s WHERE lease_id = %s", (expires_at, lease_id)
+        )
+
+    async def live_by_batch(self, batch_id: str) -> list[SandboxLeaseRow]:
+        """The batch's leases whose sandbox is not confirmed destroyed."""
+        rows = await self._db.fetch(
+            "SELECT * FROM sandbox_lease WHERE batch_id = %s AND destroyed_at IS NULL "
+            "ORDER BY created_at",
+            (batch_id,),
+        )
+        return [SandboxLeaseRow.from_row(row) for row in rows]
 
 
 class GatewayKeyRepository:

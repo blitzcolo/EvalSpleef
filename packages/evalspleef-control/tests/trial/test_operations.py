@@ -174,9 +174,10 @@ async def test_resolve_overrides_a_scored_trial_with_a_new_version(
     await assert_projected(h, db)
 
 
-async def test_a_trial_paused_past_the_window_is_invalidated_as_p5(
+async def test_a_pause_from_verifying_stays_queued_past_the_window(
     harness_factory: Any, rnd: Any, db: Database
 ) -> None:
+    """Only a manual interrupt of a running trial expires (P5); a judge outage waits (B.6)."""
     from datetime import datetime, timedelta
 
     final = make_result(manual_reasons=["the judge returned no usable verdict"])
@@ -192,14 +193,11 @@ async def test_a_trial_paused_past_the_window_is_invalidated_as_p5(
     def at(minutes: int) -> str:
         return (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    ops.now = lambda: at(29)
-    assert await ops.expire_paused(BATCH) == []
-    ops.now = lambda: at(31)
-    assert await ops.expire_paused(BATCH) == [TRIAL_ID]
+    for minutes in (29, 31, 24 * 60):
+        ops.now = lambda minutes=minutes: at(minutes)
+        assert await ops.expire_paused(BATCH) == []
 
     row = await ops.trials.get(BATCH, TRIAL_ID)
-    assert row is not None and (row.state, row.validity) == ("invalid", "invalid")
-    (notice,) = await h.of_type("trial.invalidated")
-    assert (notice.payload["code"], notice.payload["retry"]) == ("P5", False)
+    assert row is not None and (row.state, row.validity) == ("paused_manual", "manual")
+    assert await h.of_type("trial.invalidated") == []
     await assert_projected(h, db)
-    assert await ops.expire_paused(BATCH) == []

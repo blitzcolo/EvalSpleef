@@ -37,12 +37,19 @@ class AgentTurns:
         heartbeat = attempt.heartbeat
         remaining = attempt.budget.max_wall_clock_s - attempt.usage.wall_clock_s
         started = clock.now()
+        # Time a human holds the trial (B.2 manual interrupt) is not wall-clock budget.
+        held_before = attempt.suspension.paused_s
         timed_out = remaining <= 0
         if not timed_out:
-            work = agent_runner.send(message, deadline_s=max(1, int(remaining)))
+            work = attempt.interruption.guard(
+                agent_runner.send(message, deadline_s=max(1, int(remaining)))
+            )
             try:
                 turn = await race(
-                    clock, heartbeat.watched(work) if heartbeat.enabled else work, remaining
+                    clock,
+                    heartbeat.watched(work) if heartbeat.enabled else work,
+                    remaining,
+                    attempt.suspension,
                 )
             except DeadlineExceeded:
                 timed_out = True
@@ -77,7 +84,7 @@ class AgentTurns:
                 cost_usd=0.0,
                 duration_s=max(remaining, 0.0),
             )
-        return turn, clock.now() - started
+        return turn, clock.now() - started - (attempt.suspension.paused_s - held_before)
 
     async def after_turn(self) -> float:
         """Read the turn's gateway records; return the cold-start seconds the gateway absorbed.

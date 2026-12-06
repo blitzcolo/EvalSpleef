@@ -226,3 +226,16 @@ async def test_one_trial_id_joins_create_exec_upload_destroy(
         for span in recorder.spans()
         if (span.attributes or {}).get("op") in {"create", "exec", "upload", "destroy"}
     )
+
+
+async def test_traced_sandbox_forwards_extend_lifetime(recorder: _Recorder, tmp_path: Path) -> None:
+    inner = MockSandboxProvider("docker-a", {"lifetime_extension": True}, DictSecretResolver())
+    traced = traced_provider(inner, tracer=recorder.tracer)
+    sandbox = await traced.create(_sandbox_spec())
+
+    # Without the forward, the SPI base raises CapabilityNotSupported although the carrier
+    # supports it (this made every live pause fail on real Docker).
+    await sandbox.extend_lifetime(4_000_000_000.0)
+
+    assert sandbox._inner.expires_at == 4_000_000_000.0
+    assert "extend_lifetime" in {str((s.attributes or {}).get("op")) for s in recorder.spans()}

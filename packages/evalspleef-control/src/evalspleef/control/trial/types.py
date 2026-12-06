@@ -168,6 +168,9 @@ class EvaluationResult:
     judge_samples: int = 0
     judge_votes: tuple[JudgeItemVotes, ...] = ()
     """Per-judge votes for llm_judge items, stored on the ``judge.verdict`` event."""
+    export_tree: Path | None = None
+    """The sanitised candidate tree this evaluation verified (under ``ctx.scratch_dir``). A
+    verifying-side pause retains it so a human resume can verify the same evidence again."""
 
     @property
     def hard_gates_passed(self) -> bool:

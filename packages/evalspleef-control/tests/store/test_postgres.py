@@ -354,6 +354,7 @@ async def test_migrating_a_populated_earlier_database_keeps_its_data(
         "0003_batch_scoped_trial_keys.sql",
         "0004_resident_service.sql",
         "0005_host_registry.sql",
+        "0006_sandbox_lease_expiry.sql",
     ]
     host = await HostRepository(db).get("mini-01")
     assert host is not None

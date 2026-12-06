@@ -432,6 +432,8 @@ class SandboxLeaseRow:
     host_id: str | None = None
     destroyed_at: str | None = None
     reaped: bool = False
+    expires_at: str | None = None
+    """End of the lease's lifetime once extended past its first one; empty otherwise."""
 
     def params(self) -> tuple[Any, ...]:
         return (
@@ -447,6 +449,7 @@ class SandboxLeaseRow:
             self.created_at,
             self.destroyed_at,
             1 if self.reaped else 0,
+            self.expires_at,
         )
 
     @classmethod
@@ -464,6 +467,7 @@ class SandboxLeaseRow:
             created_at=str(row["created_at"]),
             destroyed_at=_opt(row["destroyed_at"]),
             reaped=bool(row["reaped"]),
+            expires_at=_opt(row["expires_at"]),
         )
 
 

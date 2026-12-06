@@ -1069,6 +1069,9 @@ class AppContext:
             canary=CanaryRegistry(),
             clock=SystemClock(),
             environments=self.environments(),
+            retain_root=self.settings.state_dir / "retained",
+            # Test hook: how long a manually interrupted trial may wait for its resume (P5).
+            manual_window_s=int(self._environ.get("SPLEEF_MANUAL_WINDOW_S", "1800")),
             **kwargs,
         )
 

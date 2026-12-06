@@ -146,6 +146,8 @@ class LeasedSandbox:
     teardown_error: str | None = None
     guest: dict[str, Any] | None = None
     """The guest measured right after create (``measure_guest``); ``None`` until measured."""
+    expires_at: float = 0.0
+    """Epoch seconds the lease's lifetime ends; :meth:`LeaseManager.extend` moves it later."""
 
 
 @dataclass(frozen=True)
@@ -164,6 +166,14 @@ def _utcnow() -> datetime:
 
 def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _epoch_iso(epoch: float) -> str:
+    return _iso(datetime.fromtimestamp(epoch, UTC))
+
+
+def _instant(stamp: str) -> float:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
 
 
 def _entry_label(entry: Mapping[str, Any], key: str) -> str | None:
@@ -293,6 +303,7 @@ class LeaseManager:
         try:
             self._active[lease_id] = leased
             leased.guest = await measure_guest(sandbox, spec.os)
+            leased.expires_at = self._now().timestamp() + leased.ttl_s
             await self._leases.insert(
                 SandboxLeaseRow(
                     lease_id=lease_id,
@@ -531,6 +542,50 @@ class LeaseManager:
         """A live trial never outlives its TTL, so only sandboxes older than that are orphans."""
         return self._max_ttl_s + self._orphan_grace_s
 
+    def can_extend(self, leased: LeasedSandbox) -> bool:
+        """Whether the lease's carrier can move its own lifetime limit later."""
+        return self._providers.sandbox_instance(leased.instance).capabilities().lifetime_extension
+
+    async def extend(self, leased: LeasedSandbox, extra_s: int, *, reason: str) -> float:
+        """Move the lease's lifetime ``extra_s`` later, on the carrier, the row and in the
+        reaper's threshold; ``sandbox.extended`` records it. Returns the new end (epoch s)."""
+        if not self.can_extend(leased):
+            raise PolicyNotEnforceable(
+                f"provider {leased.instance!r} cannot extend a sandbox lifetime",
+                detail={"provider": leased.instance, "lease_id": leased.lease_id},
+            )
+        until = leased.expires_at + extra_s
+        await leased.sandbox.extend_lifetime(until)
+        leased.expires_at = until
+        leased.ttl_s += extra_s
+        self._max_ttl_s = max(self._max_ttl_s, leased.ttl_s)
+        stamp = _epoch_iso(until)
+        await self._leases.extend(leased.lease_id, stamp)
+        await self._emit(
+            EventType.SANDBOX_EXTENDED,
+            leased.batch_id,
+            leased.trial_id,
+            {
+                "lease_id": leased.lease_id,
+                "role": leased.role,
+                "provider": leased.instance,
+                "expires_at": stamp,
+                "extended_by_s": extra_s,
+                "reason": reason,
+            },
+        )
+        return until
+
+    async def _reap_after_s(self, batch_id: str) -> int:
+        """The orphan age, widened to the longest lifetime an extended live lease of the batch
+        records, so an extended sandbox is not taken for an orphan by any process's reaper."""
+        held = [
+            _instant(row.expires_at) - _instant(row.created_at)
+            for row in await self._leases.live_by_batch(batch_id)
+            if row.expires_at is not None
+        ]
+        return max(self._orphan_after_s(), int(max(held, default=0)) + self._orphan_grace_s)
+
     async def find_orphans(self, batch_id: str) -> list[OrphanSandbox]:
         """Sandboxes listed for the batch that no live lease accounts for."""
         orphans: list[OrphanSandbox] = []
@@ -552,7 +607,7 @@ class LeaseManager:
         total = 0
         for instance, provider in self._providers.sandbox_instances().items():
             before = await provider.list(labels)
-            count = await provider.reap(labels, self._orphan_after_s())
+            count = await provider.reap(labels, await self._reap_after_s(batch_id))
             if count <= 0:
                 continue
             total += count

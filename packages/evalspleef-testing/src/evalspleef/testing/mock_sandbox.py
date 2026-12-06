@@ -172,9 +172,11 @@ class MockSandbox(Sandbox):
         expires_at: float,
         *,
         read_only_upload: bool = False,
+        lifetime_extension: bool = False,
     ) -> None:
         self.id = sandbox_id
         self._read_only_upload = read_only_upload and _IMMUTABLE_FLAG is not None
+        self._lifetime_extension = lifetime_extension
         self.spec = spec
         self.created_at = created_at
         self.expires_at = expires_at
@@ -224,6 +226,12 @@ class MockSandbox(Sandbox):
             raise SandboxLost(f"sandbox {self.id} is lost")
         if self.expired(self._clock.now()):
             raise SandboxLost(f"sandbox {self.id} exceeded its lifetime")
+
+    async def extend_lifetime(self, expires_at: float) -> None:
+        if not self._lifetime_extension:
+            raise CapabilityNotSupported("lifetime_extension")
+        self._ensure_usable()
+        self.expires_at = max(self.expires_at, expires_at)
 
     async def destroy(self) -> None:
         """Idempotent: destroying a missing instance succeeds."""
@@ -515,6 +523,10 @@ class MockSandboxProvider(SandboxProvider):
             )
         if config.get("verify_root"):
             self._capabilities = replace(self._capabilities, verify_root=str(config["verify_root"]))
+        if "lifetime_extension" in config:
+            self._capabilities = replace(
+                self._capabilities, lifetime_extension=bool(config["lifetime_extension"])
+            )
         self._sandboxes: dict[str, MockSandbox] = {}
         self._fail_next: list[type[SpleefError] | SpleefError] = []
         self._quota: int | None = None
@@ -649,6 +661,7 @@ class MockSandboxProvider(SandboxProvider):
             created_at,
             created_at + spec.max_lifetime_s,
             read_only_upload=cap.read_only_upload,
+            lifetime_extension=cap.lifetime_extension,
         )
         self._sandboxes[sandbox_id] = sandbox
         return sandbox

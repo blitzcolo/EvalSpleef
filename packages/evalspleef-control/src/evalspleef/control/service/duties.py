@@ -222,7 +222,12 @@ class Duties:
             trials=self._stores.trials,
             grades=self._stores.grades,
             now=lambda: iso_utc(self._clock.now()),
+            owner_alive=self._owner_alive,
         )
+
+    async def _owner_alive(self, batch_id: str) -> bool:
+        owner = await self._stores.owners.get(batch_id)
+        return owner is not None and owner.expires_at > self._clock.now()
 
     # -- endpoints ---------------------------------------------------------------------
 

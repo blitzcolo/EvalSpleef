@@ -20,10 +20,63 @@ class AgentHung(Exception):
     """The agent runner missed ``MISSED_HEARTBEATS`` heartbeats in a row."""
 
 
-async def race[T](clock: Clock, work: Awaitable[T], seconds: float) -> T:
-    """Await ``work`` for at most ``seconds`` of the injected clock."""
+class Suspension:
+    """The trial's clocks stand still while a human holds it (PRD B.2 running -> paused_manual).
+
+    Deadlines that sleep through :meth:`sleep` stop while held; ``paused_s`` is the held time
+    so far, which the wall-clock budget leaves out.
+    """
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.paused_s = 0.0
+        self._running = asyncio.Event()
+        self._running.set()
+        self._held = asyncio.Event()
+        self._since = 0.0
+
+    @property
+    def held(self) -> bool:
+        return self._held.is_set()
+
+    def hold(self) -> None:
+        self._since = self.clock.now()
+        self._running.clear()
+        self._held.set()
+
+    def release(self) -> None:
+        self.paused_s += self.clock.now() - self._since
+        self._held.clear()
+        self._running.set()
+
+    async def sleep(self, seconds: float) -> None:
+        """Sleep ``seconds`` of time during which the trial is not held."""
+        remaining = seconds
+        while True:
+            await self._running.wait()
+            started = self.clock.now()
+            timer = asyncio.ensure_future(self.clock.sleep(remaining))
+            held = asyncio.ensure_future(self._held.wait())
+            try:
+                await asyncio.wait({timer, held}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                timer.cancel()
+                held.cancel()
+                await asyncio.gather(timer, held, return_exceptions=True)
+            if not self._held.is_set():
+                return
+            remaining -= self._since - started
+
+
+async def race[T](
+    clock: Clock, work: Awaitable[T], seconds: float, suspension: Suspension | None = None
+) -> T:
+    """Await ``work`` for at most ``seconds`` of the injected clock, not counting the time
+    ``suspension`` holds the trial."""
     job = asyncio.ensure_future(work)
-    timer = asyncio.ensure_future(clock.sleep(seconds))
+    timer = asyncio.ensure_future(
+        clock.sleep(seconds) if suspension is None else suspension.sleep(seconds)
+    )
     try:
         await asyncio.wait({job, timer}, return_when=asyncio.FIRST_COMPLETED)
         if job.done():
@@ -38,8 +91,10 @@ async def race[T](clock: Clock, work: Awaitable[T], seconds: float) -> T:
 class Heartbeat:
     """The agent runner's liveness beats (``AgentRunner.watch_heartbeat``)."""
 
-    def __init__(self, clock: Clock) -> None:
+    def __init__(self, clock: Clock, suspension: Suspension | None = None) -> None:
         self.clock = clock
+        self.suspension = suspension
+        """While it holds the trial the watchdog does not check; a release counts as a beat."""
         self.enabled = False
         """Whether the agent runner sends liveness beats at all."""
         self.last = 0.0
@@ -52,9 +107,14 @@ class Heartbeat:
         clock = self.clock
         self.last = clock.now()
 
+        suspension = self.suspension
+
         async def watchdog() -> None:
             while clock.now() - self.last < MISSED_HEARTBEATS * HEARTBEAT_INTERVAL_S:
-                await clock.sleep(HEARTBEAT_INTERVAL_S)
+                if suspension is None:
+                    await clock.sleep(HEARTBEAT_INTERVAL_S)
+                else:
+                    await suspension.sleep(HEARTBEAT_INTERVAL_S)
 
         job = asyncio.ensure_future(work)
         dog = asyncio.ensure_future(watchdog())

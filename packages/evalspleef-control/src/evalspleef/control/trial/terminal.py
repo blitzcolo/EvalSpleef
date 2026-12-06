@@ -15,6 +15,8 @@ from evalspleef.spi.errors import SpleefError
 from ..batch.executor import TrialOutcome
 from .attempt import Attempt
 from .errors import classify_error
+from .interrupts import ManualWindowExpired
+from .resume import RESUME_KEY, PausedVerification
 
 
 class Terminal:
@@ -24,8 +26,13 @@ class Terminal:
         self.attempt = attempt
 
     async def pause(
-        self, reasons: list[str], *, inputs: GradingInputs | None = None
+        self,
+        reasons: list[str],
+        *,
+        inputs: GradingInputs | None = None,
+        resume: PausedVerification | None = None,
     ) -> TrialOutcome:
+        """Send the attempt to the manual queue; ``resume`` lets a human verify it again."""
         attempt = self.attempt
         payload: dict[str, Any] = {
             "kind": "manual_review",
@@ -34,6 +41,8 @@ class Terminal:
         }
         if inputs is not None:
             payload["inputs"] = inputs.to_dict()
+        if resume is not None:
+            payload[RESUME_KEY] = resume.to_payload()
         await attempt.journal.advance("pause", EventType.INCIDENT_OPENED, payload)
         return TrialOutcome(
             "paused_manual", record=attempt.record_dict(), reason="; ".join(reasons)
@@ -45,6 +54,23 @@ class Terminal:
                 EventType.TRIAL_INVALIDATED,
                 {"outcome": "invalid", "reason": reason, "retry": False},
             )
+
+    async def expire_manual(self, exc: ManualWindowExpired) -> TrialOutcome:
+        """P5: an interrupt outlived its window; the attempt is invalid, teardown destroys the
+        sandbox it kept."""
+        attempt = self.attempt
+        if attempt.agent_runner is not None:
+            await attempt.agent_runner.stop()
+        decision = evaluate_terminal(manual_interrupt_expired=True)
+        assert decision is not None
+        for event in event_path_for_terminal(attempt.machine, decision):
+            await attempt.journal.advance(
+                event,
+                EventType.INCIDENT_OPENED,
+                {"kind": "manual_timeout", "code": decision.code, "reason": exc.message},
+            )
+        await self.invalid_notice(exc.message)
+        return TrialOutcome("invalid", record=attempt.record_dict(), reason=exc.message)
 
     async def fail(self, exc: Exception) -> TrialOutcome:
         """Map an exception to ``failed_infra`` or ``invalid``; the event records the cause."""

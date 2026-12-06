@@ -75,8 +75,17 @@ class TrialLeases:
     or is cancelled.
     """
 
-    def __init__(self, agent: LeaseHandle, opener: Callable[[], Awaitable[LeaseHandle]]) -> None:
+    def __init__(
+        self,
+        agent: LeaseHandle,
+        opener: Callable[[], Awaitable[LeaseHandle]],
+        *,
+        extend_agent: Callable[[int], Awaitable[float]] | None = None,
+    ) -> None:
+        """``extend_agent(seconds)`` moves the agent lease's lifetime later and returns its new
+        end (epoch seconds); ``None`` when its carrier cannot (a manual pause is then refused)."""
         self.agent = agent
+        self.extend_agent = extend_agent
         self._opener = opener
         self._verifier: LeaseHandle | None = None
 

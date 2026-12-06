@@ -31,7 +31,14 @@ class TrialJournal:
         self.trial = trial
         self.machine = machine
 
-    async def advance(self, event: str, carrier: EventType, payload: Mapping[str, Any]) -> None:
+    async def advance(
+        self,
+        event: str,
+        carrier: EventType,
+        payload: Mapping[str, Any],
+        *,
+        actor: str = ACTOR,
+    ) -> None:
         """Apply a state-machine event and append the event that carries the transition."""
         before = self.machine.state
         after = self.machine.apply(event, note=str(payload.get("reason", "")))
@@ -41,9 +48,12 @@ class TrialJournal:
                 "transition": {"event": event, "from": before.value, "to": after.value},
                 **payload,
             },
+            actor=actor,
         )
 
-    async def emit(self, event_type: EventType, payload: Mapping[str, Any]) -> None:
+    async def emit(
+        self, event_type: EventType, payload: Mapping[str, Any], *, actor: str = ACTOR
+    ) -> None:
         clock = self.clock
         await self.store.append(
             EventEnvelope(
@@ -51,7 +61,7 @@ class TrialJournal:
                 ts=iso(clock.now()),
                 batch_id=self.trial.batch_id,
                 type=event_type,
-                actor=ACTOR,
+                actor=actor,
                 trial_id=self.trial.trial_id,
                 payload=dict(payload),
             )
