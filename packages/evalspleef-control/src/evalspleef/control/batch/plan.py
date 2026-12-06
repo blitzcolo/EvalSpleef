@@ -8,7 +8,7 @@ against the provider routes and the model's probed capabilities; a cell nothing 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from evalspleef.core.models import TrialId, format_trial_id
 from evalspleef.core.report import cell_id_for
@@ -46,6 +46,8 @@ class ModelPlanInput:
     """From the probe report; ``None`` skips the model-capability admission check."""
     execution_modes: tuple[ExecutionMode, ...] = ()
     """The shell's supported execution modes; empty means unknown (no admission check)."""
+    template_layer: str | None = None
+    """The shell layer the shell's agent template must carry (``AgentRunner.template_layer``)."""
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,8 @@ class TaskPlanInput:
     """Agent-side cost cap of one trial (task budget)."""
     execution_modes: tuple[ExecutionMode, ...] = ("remote-tools",)
     """The pack's declared ``runtime.execution_modes``."""
+    layer_templates: Mapping[str, TemplateRef] = field(default_factory=dict, hash=False)
+    """Shell layers built on ``template``, by layer name (``<env>+<layer>`` in the registry)."""
 
 
 @dataclass(frozen=True)
@@ -167,6 +171,18 @@ class BatchPlanner:
                 )
             else:
                 requirements = replace(requirements, execution_mode=allowed[0])
+        layer = model.template_layer
+        if layer is not None:
+            layered = task.layer_templates.get(layer)
+            if layered is None:
+                reasons.append(
+                    f"capability:shell {model.shell} needs the {layer} template layer on "
+                    f"{task.task_id}; build it with 'spleef templates build --env "
+                    f"{task.task_id} --layer {layer} --carrier <carrier>'"
+                )
+            else:
+                # The cell's trials, guards and freeze record all see the layered template.
+                task = replace(task, template=layered)
         trials: tuple[PlannedTrial, ...] = ()
         if not reasons:
             trials = tuple(

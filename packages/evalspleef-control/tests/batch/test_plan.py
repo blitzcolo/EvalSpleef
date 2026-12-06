@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from evalspleef.spi.caps import ModelRequirements, OSFamily
 from evalspleef.spi.probe import ModelCapabilities
+from evalspleef.spi.sandbox import TemplateRef
 
 
 async def test_cells_cover_models_tasks_and_epochs(build) -> None:
@@ -107,6 +108,31 @@ async def test_trial_requirements_take_the_shells_execution_mode(
 
     modes = {cell.model.shell: cell.trials[0].requirements.execution_mode for cell in h.plan.cells}
     assert modes == {"claude-code": "in-sandbox", "terminus": "remote-tools"}
+
+
+async def test_a_shell_layer_cell_runs_on_the_layered_template(
+    build, task_factory, model_factory
+) -> None:
+    layered = TemplateRef(
+        kind="oci", ref="llm-eval/web-001:local-claude-code", digest="sha256:" + "c" * 64
+    )
+    with_layer = replace(task_factory("web-001"), layer_templates={"claude-code": layered})
+    h = await build(
+        tasks=[with_layer, task_factory("web-002")],
+        models=[
+            model_factory("alpha", shell="claude-code", template_layer="claude-code"),
+            model_factory("beta"),
+        ],
+    )
+
+    cells = {(cell.task.task_id, cell.model.slug): cell for cell in h.plan.cells}
+    layer_cell = cells[("web-001", "alpha")]
+    assert layer_cell.task.template == layered
+    assert {trial.template for trial in layer_cell.trials} == {layered}
+    assert cells[("web-001", "beta")].task.template == with_layer.template
+    missing = cells[("web-002", "alpha")]
+    assert missing.skipped
+    assert "claude-code template layer" in (missing.skip_reason or "")
 
 
 async def test_budget_plan_is_worst_case_agent_spend_of_runnable_cells(build, task_factory) -> None:

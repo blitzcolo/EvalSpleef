@@ -52,6 +52,9 @@ class CarrierBuild:
     built_at: str
     fingerprint: Mapping[str, Any]
     size_bytes: int | None = None
+    base_digest: str | None = None
+    """For a shell layer (environment ``<env>+<layer>``): the digest of the environment's
+    build it was built on, so a layer left over from an earlier build is not used."""
 
     @property
     def template(self) -> TemplateRef:
@@ -71,6 +74,9 @@ class CarrierBuild:
             if not isinstance(document.get(name), str) or not document[name]:
                 raise TemplateError(f"{where}: {name} must be a non-empty string")
         size = document.get("size_bytes")
+        base_digest = document.get("base_digest")
+        if base_digest is not None and (not isinstance(base_digest, str) or not base_digest):
+            raise TemplateError(f"{where}: base_digest must be a non-empty string")
         return cls(
             kind=cast(TemplateKind, kind),
             ref=document["ref"],
@@ -78,6 +84,7 @@ class CarrierBuild:
             built_at=document["built_at"],
             fingerprint=dict(fingerprint),
             size_bytes=int(size) if size is not None else None,
+            base_digest=base_digest,
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -90,6 +97,8 @@ class CarrierBuild:
         }
         if self.size_bytes is not None:
             document["size_bytes"] = self.size_bytes
+        if self.base_digest is not None:
+            document["base_digest"] = self.base_digest
         return document
 
 

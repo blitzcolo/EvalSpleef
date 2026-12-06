@@ -3,6 +3,8 @@
 ``build`` builds one environment on one carrier, measures the ``env-fingerprint`` inside
 the result and records the build in the template registry under (environment, carrier).
 ``check`` compares every carrier's fingerprint of an environment with the baseline's.
+``build --layer`` builds a shell layer (``<templates-dir>/shells/<layer>``) on the
+environment's registered build for the carrier and records it as ``<env>+<layer>``.
 
 Exit codes: 0 success, 1 a refused build or deviating fingerprints, 2 a usage error.
 """
@@ -10,6 +12,10 @@ Exit codes: 0 success, 1 a refused build or deviating fingerprints, 2 a usage er
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import tempfile
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,6 +27,7 @@ from evalspleef.control.config import ProvidersFileConfig
 from evalspleef.control.providers import ProviderRegistry
 from evalspleef.control.templates import (
     BuildTarget,
+    CarrierBuild,
     TemplateCatalog,
     build_on_carrier,
     describe_comparison,
@@ -55,6 +62,13 @@ _BUILT_AT_OPT = typer.Option(None, "--built-at", help="ISO 8601 build time (defa
 _NO_CACHE_OPT = typer.Option(
     False, "--no-cache", help="resolve base image and packages anew (for cross-carrier checks)"
 )
+_LAYER_OPT = typer.Option(
+    None,
+    "--layer",
+    help="shell layer under <templates-dir>/shells, built on ENV's build for CARRIER "
+    "and recorded as ENV+LAYER (for example claude-code)",
+)
+_BASE_ARG = re.compile(r"(?m)^ARG BASE_IMAGE[ \t]*$")
 
 
 def _registry_path(templates_dir: Path, registry: Path | None) -> Path:
@@ -102,32 +116,88 @@ def templates_build(
     providers: Path = _PROVIDERS_OPT,
     built_at: str | None = _BUILT_AT_OPT,
     no_cache: bool = _NO_CACHE_OPT,
+    layer: str | None = _LAYER_OPT,
 ) -> None:
-    """Build ENV on CARRIER, fingerprint it inside and record it in the registry."""
+    """Build ENV (or its shell LAYER) on CARRIER, fingerprint it inside, record it."""
     context = templates_dir / env
     if not context.is_dir():
         typer.secho(f"error: no environment definition at {context}", fg=typer.colors.RED, err=True)
         raise typer.Exit(EXIT_USAGE)
+    layer_context = templates_dir / "shells" / layer if layer is not None else None
+    if layer_context is not None and not (layer_context / "Dockerfile").is_file():
+        typer.secho(f"error: no shell layer at {layer_context}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(EXIT_USAGE)
     target = BuildTarget(
         env_id=env, context=context, tag=tag or _default_tag(context, env), no_cache=no_cache
     )
-    run_coro(_build(target, carrier, _registry_path(templates_dir, registry), providers, built_at))
+    run_coro(
+        _build(
+            target,
+            carrier,
+            _registry_path(templates_dir, registry),
+            providers,
+            built_at,
+            layer_context,
+            tag,
+        )
+    )
+
+
+def _layer_target(
+    target: BuildTarget, layer_context: Path, base: CarrierBuild, tag: str | None, staging: Path
+) -> BuildTarget:
+    """The layer's build context in ``staging``, its ``ARG BASE_IMAGE`` set to ``base``."""
+    shutil.copytree(layer_context, staging, dirs_exist_ok=True)
+    dockerfile = staging / "Dockerfile"
+    pinned, count = _BASE_ARG.subn(f"ARG BASE_IMAGE={base.ref}", dockerfile.read_text("utf-8"))
+    if count != 1:
+        raise UsageError(
+            f"{layer_context / 'Dockerfile'} must declare 'ARG BASE_IMAGE' once: the layer is "
+            "built FROM the environment's registered build"
+        )
+    dockerfile.write_text(pinned, encoding="utf-8")
+    return BuildTarget(
+        env_id=f"{target.env_id}+{layer_context.name}",
+        context=staging,
+        tag=tag or f"{base.ref}-{layer_context.name}",
+        no_cache=target.no_cache,
+    )
 
 
 async def _build(
-    target: BuildTarget, carrier_name: str, registry: Path, providers: Path, built_at: str | None
+    target: BuildTarget,
+    carrier_name: str,
+    registry: Path,
+    providers: Path,
+    built_at: str | None,
+    layer_context: Path | None = None,
+    layer_tag: str | None = None,
 ) -> int:
-    env_id = target.env_id
     catalog = TemplateCatalog.load(registry)
     key, carrier = _carrier(providers, carrier_name)
+    base: CarrierBuild | None = None
     try:
-        build = await build_on_carrier(
-            carrier, target, built_at=built_at or datetime.now(UTC).isoformat()
-        )
+        with tempfile.TemporaryDirectory(prefix="spleef-layer-") as staging:
+            if layer_context is not None:
+                environment = catalog.environments.get(target.env_id)
+                base = environment.builds.get(key) if environment is not None else None
+                if base is None:
+                    raise UsageError(
+                        f"no {target.env_id} build for {key} in {registry}: build the "
+                        f"environment first (spleef templates build --env {target.env_id} "
+                        f"--carrier {carrier_name})"
+                    )
+                target = _layer_target(target, layer_context, base, layer_tag, Path(staging))
+            build = await build_on_carrier(
+                carrier, target, built_at=built_at or datetime.now(UTC).isoformat()
+            )
     finally:
         close = getattr(carrier, "close", None)
         if close is not None:
             await close()
+    if base is not None:
+        build = replace(build, base_digest=base.digest)
+    env_id = target.env_id
     catalog = catalog.with_build(env_id, key, build)
     catalog.save(registry)
     environment = catalog.environments[env_id]

@@ -1131,6 +1131,9 @@ class AppContext:
                     execution_modes=tuple(
                         sorted(getattr(self.runner_classes().get(shell), "supported_modes", ()))
                     ),
+                    template_layer=getattr(
+                        self.runner_classes().get(shell), "template_layer", None
+                    ),
                 )
             )
         return inputs
@@ -1178,6 +1181,37 @@ class AppContext:
                 f"rebuild them and confirm with 'spleef templates check --env {pack.task_id}'"
             )
         return environment.baseline_build.template
+
+    def layer_templates_for(self, pack: TaskPack) -> dict[str, TemplateRef]:
+        """The shell layers built on the pack's current builds, by layer name.
+
+        A layer is the registry environment ``<env>+<layer>``. One built on an earlier build
+        of the environment (its ``base_digest`` no longer matches) is left out, so a cell
+        that needs it is skipped with the command that rebuilds it instead of running on
+        stale bits; carrier builds that deviate stop here as they do for the environment.
+        """
+        catalog = self._template_catalog()
+        base = catalog.environments.get(pack.task_id)
+        if base is None:
+            return {}
+        layers: dict[str, TemplateRef] = {}
+        prefix = f"{pack.task_id}+"
+        for env_id, environment in catalog.environments.items():
+            if not env_id.startswith(prefix):
+                continue
+            problems = describe_comparison(environment.check())
+            if problems:
+                raise UsageError(
+                    f"the templates of {env_id} differ across carriers: {'; '.join(problems)}; "
+                    f"rebuild them and confirm with 'spleef templates check --env {env_id}'"
+                )
+            current = all(
+                carrier in base.builds and build.base_digest == base.builds[carrier].digest
+                for carrier, build in environment.builds.items()
+            )
+            if current:
+                layers[env_id.removeprefix(prefix)] = environment.baseline_build.template
+        return layers
 
     def carrier_template(self, template: TemplateRef, instance: str) -> TemplateRef:
         """The template ``instance`` boots for the plan's ``template`` (TECH-DESIGN 7.6).
@@ -1239,6 +1273,7 @@ class AppContext:
                     template=self.template_for(pack),
                     max_cost_usd=pack.budget.max_cost_usd,
                     execution_modes=pack.execution_modes,
+                    layer_templates=self.layer_templates_for(pack),
                 )
             )
         return tasks

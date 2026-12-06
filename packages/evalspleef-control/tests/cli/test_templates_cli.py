@@ -104,8 +104,13 @@ class _Carrier(SandboxProvider):
 
 
 class BuildingCarrier(_Carrier):
+    dockerfiles: ClassVar[list[str]] = []
+
     async def build_template(self, context: Path, tag: str, *, no_cache: bool) -> TemplateRef:
         type(self).built.append(tag)
+        dockerfile = context / "Dockerfile"
+        if dockerfile.is_file():
+            type(self).dockerfiles.append(dockerfile.read_text(encoding="utf-8"))
         return TemplateRef(kind="oci", ref=tag, digest="sha256:" + "a" * 64)
 
 
@@ -120,6 +125,7 @@ class VMCarrier(_Carrier):
 @pytest.fixture
 def adapters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     BuildingCarrier.built = []
+    BuildingCarrier.dockerfiles = []
     registry = type(
         "Registry",
         (),
@@ -136,6 +142,10 @@ def adapters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     (tmp_path / "templates" / "logic-001").mkdir(parents=True)
     (tmp_path / "templates" / "logic-001" / "env.yaml").write_text(
         "tag: llm-eval/logic-001:local\n", encoding="utf-8"
+    )
+    (tmp_path / "templates" / "shells" / "claude-code").mkdir(parents=True)
+    (tmp_path / "templates" / "shells" / "claude-code" / "Dockerfile").write_text(
+        "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n", encoding="utf-8"
     )
     providers = tmp_path / "providers.yaml"
     providers.write_text(
@@ -193,3 +203,24 @@ def test_an_unknown_carrier_is_a_usage_error(tmp_path: Path, adapters: Path) -> 
     result = invoke(tmp_path, adapters, "build", "--env", "logic-001", "--carrier", "nope")
     assert result.exit_code == 2, result.output
     assert "neither a sandbox instance" in result.output
+
+
+def test_a_shell_layer_is_built_on_the_registered_build(tmp_path: Path, adapters: Path) -> None:
+    layer_args = ("build", "--env", "logic-001", "--carrier", "local-a", "--layer", "claude-code")
+    refused = invoke(tmp_path, adapters, *layer_args)
+    assert refused.exit_code == 2, refused.output
+    assert "build the environment first" in refused.output
+    base_args = ("build", "--env", "logic-001", "--carrier", "local-a")
+    assert invoke(tmp_path, adapters, *base_args).exit_code == 0
+
+    result = invoke(tmp_path, adapters, *layer_args)
+
+    assert result.exit_code == 0, result.output
+    catalog = TemplateCatalog.load(tmp_path / "templates" / "registry.json")
+    base = catalog.environments["logic-001"].builds["carrier-a"]
+    layer = catalog.environments["logic-001+claude-code"].builds["carrier-a"]
+    assert layer.ref == "llm-eval/logic-001:local-claude-code"
+    assert layer.base_digest == base.digest
+    assert (
+        BuildingCarrier.dockerfiles[-1].splitlines()[0] == "ARG BASE_IMAGE=llm-eval/logic-001:local"
+    )

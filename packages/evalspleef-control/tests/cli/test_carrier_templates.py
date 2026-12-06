@@ -139,3 +139,26 @@ async def test_planning_refuses_an_environment_whose_carrier_builds_differ(
         consistent = _registry(**{"carrier-b": _build()})
         (tmp_path / "registry.json").write_text(json.dumps(consistent), encoding="utf-8")
         assert ctx.template_for(pack).digest == DIGEST  # type: ignore[arg-type]
+
+
+async def test_a_layer_built_on_an_earlier_build_is_not_offered(tmp_path: Path) -> None:
+    layer = dict(_build(), ref="llm-eval/logic-001:local-claude-code")
+
+    def registry(base_digest: str) -> dict[str, Any]:
+        document = _registry()
+        document["environments"]["logic-001+claude-code"] = {
+            "baseline": "baseline-carrier",
+            "builds": {"baseline-carrier": dict(layer, base_digest=base_digest)},
+        }
+        return document
+
+    pack = type("Pack", (), {"task_id": "logic-001", "metadata": {}})()
+    async with AppContext(_settings(tmp_path, registry(DIGEST)), environ={}) as ctx:
+        assert ctx.layer_templates_for(pack) == {  # type: ignore[arg-type]
+            "claude-code": TemplateRef(
+                kind="oci", ref="llm-eval/logic-001:local-claude-code", digest=OTHER_DIGEST
+            )
+        }
+        stale = registry("sha256:" + "ef" * 32)
+        (tmp_path / "registry.json").write_text(json.dumps(stale), encoding="utf-8")
+        assert ctx.layer_templates_for(pack) == {}  # type: ignore[arg-type]
