@@ -88,6 +88,9 @@ type Client struct {
 	online     bool
 	closed     bool
 	connecting bool
+	resuming   bool // a resume went out on the live connection and awaits its answer
+	lost       chan struct{}
+	lostErr    error
 	runCtx     context.Context
 }
 
@@ -106,7 +109,7 @@ func New(opts Options) (*Client, error) {
 	c := &Client{
 		opts: opts, instance: opts.Instance, snd: ctlflow.NewSender(ctlflow.ReplayLimit),
 		pending: map[string]frame.Header{}, waiters: map[string]chan frame.Header{},
-		streams: map[string]*Stream{}, seen: frame.Header{},
+		streams: map[string]*Stream{}, seen: frame.Header{}, lost: make(chan struct{}),
 	}
 	c.cond = sync.NewCond(&c.mu)
 	return c, nil
@@ -216,16 +219,19 @@ func (c *Client) epochValue() int64 {
 	return c.epoch
 }
 
-func (c *Client) handshake(ctx context.Context, hc *hop.Conn) error {
+func (c *Client) resumeRequest() []byte {
 	mode := "resume"
 	if c.epochValue() == 0 {
 		mode = "attach"
 	}
-	req := frame.MustEncode(frame.Header{
+	return frame.MustEncode(frame.Header{
 		"t": "resume", "session_id": c.opts.SessionID, "mode": mode, "epoch": c.epochValue(),
 		"client_instance": c.instance, "seen": c.seenCopy(),
 	}, nil)
-	if err := c.sendInner(hc, req); err != nil {
+}
+
+func (c *Client) handshake(ctx context.Context, hc *hop.Conn) error {
+	if err := c.sendInner(hc, c.resumeRequest()); err != nil {
 		return err
 	}
 	for {
@@ -340,10 +346,19 @@ func (c *Client) readLoop(hc *hop.Conn, relay string) {
 			}
 			c.onInner(hc, inner)
 		case "peer":
+			online := f.H.Bool("online")
 			c.mu.Lock()
-			c.online = f.H.Bool("online")
+			c.online = online
 			c.cond.Broadcast()
+			resume := online && !c.resuming
+			c.resuming = c.resuming || resume
 			c.mu.Unlock()
+			// A newly registered env connection is a new path for the env side: possibly a
+			// restarted agent that knows nothing of this client, so the client resumes on its own
+			// connection (spec 5.2) instead of waiting for that connection to drop.
+			if resume {
+				_ = c.sendInner(hc, c.resumeRequest())
+			}
 		case "kick":
 			return
 		case "error":
@@ -379,7 +394,42 @@ func (c *Client) onInner(hc *hop.Conn, inner frame.Frame) {
 		_ = c.sendInner(hc, frame.MustEncode(frame.Header{"t": "ack", "ack": c.rcvAck()}, nil))
 	case "data":
 		c.onData(inner)
+	case "resumed", "rejected":
+		c.mu.Lock()
+		c.resuming = false
+		c.mu.Unlock()
+		if h.T() == "rejected" {
+			c.fail(fmt.Errorf("session lost: %s %s", h.Str("code"), h.Str("msg")))
+		} else if err := c.onResumed(hc, h); err != nil {
+			c.fail(err)
+		}
 	}
+}
+
+// fail voids the session (SessionLost in the SDK): every waiting call returns err.
+func (c *Client) fail(err error) {
+	c.opts.Logf("%v", err)
+	c.mu.Lock()
+	if c.lostErr == nil {
+		c.lostErr = err
+		close(c.lost)
+	}
+	c.mu.Unlock()
+	c.Close()
+}
+
+// Lost returns why the session was voided, or nil.
+func (c *Client) Lost() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lostErr
+}
+
+// AgentInstance returns the agent_instance of the last successful handshake.
+func (c *Client) AgentInstance() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seen.Str("agent_instance")
 }
 
 func (c *Client) rcvAck() int64 {
@@ -530,6 +580,8 @@ func (c *Client) Exec(ctx context.Context, req frame.Header) (JobEvent, error) {
 			case isFinal(ev.State):
 				return ev, nil
 			}
+		case <-c.lost:
+			return JobEvent{}, c.Lost()
 		case <-ctx.Done():
 			return JobEvent{}, ctx.Err()
 		}
@@ -579,10 +631,23 @@ func (c *Client) waitKind(ctx context.Context, w chan frame.Header, kind string)
 			if h.Str("k") == "error" {
 				return nil, fmt.Errorf("%s: %s", h.Str("code"), h.Str("msg"))
 			}
+		case <-c.lost:
+			return nil, c.Lost()
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// Update asks the agent to replace its binary with the file staged at path (written before with
+// WriteFile) and returns the update.r answer, which comes from the agent running that binary.
+func (c *Client) Update(ctx context.Context, rid, path string, data []byte) (frame.Header, error) {
+	sum := sha256.Sum256(data)
+	w := c.waiter(rid)
+	if err := c.request(frame.Header{"k": "update", "rid": rid, "path": path, "size": len(data), "sha256": hex.EncodeToString(sum[:])}); err != nil {
+		return nil, err
+	}
+	return c.waitKind(ctx, w, "update.r")
 }
 
 // ReadOutput reads a job stream up to endOff, re-requesting by offset after every reconnect.

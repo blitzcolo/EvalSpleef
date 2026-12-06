@@ -15,13 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"evalspleef/envlink/internal/agent"
 	"evalspleef/envlink/internal/client"
 	"evalspleef/envlink/internal/frame"
-	"evalspleef/envlink/internal/hop"
 	"evalspleef/envlink/internal/jobs"
-	"evalspleef/envlink/internal/relay"
-	"evalspleef/envlink/internal/relaytest"
 	"evalspleef/envlink/internal/state"
 )
 
@@ -43,61 +39,6 @@ func shimHelper(args []string) int {
 	}
 	o.Store = st
 	return jobs.RunShim(o)
-}
-
-type world struct {
-	f      *relaytest.Fixture
-	agent  *agent.Agent
-	client *client.Client
-	dir    string
-	cancel context.CancelFunc
-}
-
-func newWorld(t *testing.T, mutate func(*client.Options)) *world {
-	t.Helper()
-	f := relaytest.Start(t, relay.Config{Hop: hop.Options{Liveness: fastLiveness(), TickEvery: 50 * time.Millisecond}})
-	dir := t.TempDir()
-	tokenFile := filepath.Join(dir, "env.token")
-	if err := os.WriteFile(tokenFile, []byte(f.EnvToken("env-7")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	caFile := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(caFile, f.CA.CertPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a, err := agent.New(agent.Config{
-		Relays: []string{f.Addr}, EnvID: "env-7", StateDir: filepath.Join(dir, "state"),
-		TokenFile: tokenFile, ShimPath: os.Args[0], NoReserve: true, Logf: t.Logf,
-		CAFile: caFile,
-		Hop:    hop.Options{Liveness: fastLiveness(), TickEvery: 50 * time.Millisecond},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { _ = a.Run(ctx) }()
-	t.Cleanup(cancel)
-	opts := client.Options{
-		EnvID: "env-7", SessionID: "s-1", Token: f.ClientToken("env-7"), Roots: f.Pool, Logf: t.Logf,
-	}
-	if mutate != nil {
-		mutate(&opts)
-	}
-	c, err := client.New(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Close)
-	cctx, ccancel := context.WithTimeout(context.Background(), 60*time.Second)
-	t.Cleanup(ccancel)
-	if err := c.Connect(cctx, f.Addr); err != nil {
-		t.Fatal(err)
-	}
-	return &world{f: f, agent: a, client: c, dir: dir, cancel: cancel}
-}
-
-func fastLiveness() hop.Liveness {
-	return hop.Liveness{Idle: 2 * time.Second, PongTimeout: 1 * time.Second, Failures: 3}
 }
 
 func TestEndToEndCommandAndFiles(t *testing.T) {
@@ -259,6 +200,58 @@ func TestReconnectResumesWithoutReset(t *testing.T) {
 	out, err := w.client.ReadOutput(ctx, "r-1", "out", int64(len("hi"+nl)))
 	if err != nil || string(out.Data) != "hi"+nl {
 		t.Fatalf("old job output after reconnect: %q %v", out.Data, err)
+	}
+}
+
+// TestClientResumesAfterAgentRestart restarts the agent while the client's own relay connection
+// stays up: the client learns of the new agent only through presence and must resume on that
+// connection. A job running across the restart completes once with its whole output.
+func TestClientResumesAfterAgentRestart(t *testing.T) {
+	running := make(chan struct{}, 1)
+	w := newWorld(t, func(o *client.Options) {
+		o.OnCtl = func(h frame.Header) {
+			if h.Str("rid") == "across-1" && h.Str("state") == "running" {
+				select {
+				case running <- struct{}{}:
+				default:
+				}
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	counter := filepath.Join(w.dir, "counter")
+	before := w.client.AgentInstance()
+	type execResult struct {
+		ev  client.JobEvent
+		err error
+	}
+	done := make(chan execResult, 1)
+	go func() {
+		ev, err := w.client.Exec(ctx, frame.Header{"rid": "across-1", "shell": shellScript(pause(), appendRun(counter), echo("finished"))})
+		done <- execResult{ev, err}
+	}()
+	<-running
+	w.stop()
+	w.startAgent(t)
+
+	res := <-done
+	if res.err != nil || res.ev.State != "exited" || res.ev.ExitCode != 0 {
+		t.Fatalf("job across the agent restart: %v %v", res.ev, res.err)
+	}
+	if after := w.client.AgentInstance(); after == before || after != w.agent.Instance() {
+		t.Fatalf("client resumed with agent %s; before %s, now running %s", after, before, w.agent.Instance())
+	}
+	out, err := w.client.ReadOutput(ctx, "across-1", "out", res.ev.EndOff["out"])
+	if err != nil || string(out.Data) != "finished"+nl {
+		t.Fatalf("output after the restart: %q %v", out.Data, err)
+	}
+	ev, err := w.client.Exec(ctx, frame.Header{"rid": "after-1", "shell": shellScript(appendRun(counter))})
+	if err != nil || ev.State != "exited" {
+		t.Fatalf("new command after the restart: %v %v", ev, err)
+	}
+	if n := runs(counter); n != 2 {
+		t.Fatalf("counter %d, want one run per rid", n)
 	}
 }
 
