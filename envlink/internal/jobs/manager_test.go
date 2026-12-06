@@ -455,3 +455,32 @@ func TestNewJobCapsStayWithinTheLogBudget(t *testing.T) {
 		t.Fatalf("svc-0 cap %v (%v), want %d: finished jobs count with their bytes", rec, err, state.JobCap)
 	}
 }
+
+// TestShimDeathSeenWhileItsLockLingers: the status pipe of a dead shim can reach EOF before its
+// lock is released. The agent must keep watching and report unknown once the lock is free.
+func TestShimDeathSeenWhileItsLockLingers(t *testing.T) {
+	m, cap := testManager(t)
+	rec := &Record{Rid: "linger", Cap: state.MinJobCap, Started: true}
+	if err := Save(m.st, rec); err != nil {
+		t.Fatal(err)
+	}
+	lk, err := openJobLock(lockPath(m.st, rec.Rid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := lk.try(); err != nil || !held {
+		t.Fatalf("lock: %v %v", held, err)
+	}
+	statusR, statusW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusW.Close()
+	m.mu.Lock()
+	m.watching[rec.Rid] = true // as launched by this agent
+	m.mu.Unlock()
+	m.watchLaunched(rec.Rid, statusR)
+	cap.waitJob(t, rec.Rid, "running")
+	lk.close()
+	cap.waitJob(t, rec.Rid, "unknown")
+}

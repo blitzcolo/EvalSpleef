@@ -46,7 +46,10 @@ func (m *Manager) watchLaunched(rid string, status *os.File) {
 		}
 		return
 	}
-	// The shim died after its start marker: the reconcile rules report it unknown.
+	// The shim died after its start marker: the reconcile rules report it unknown. Its lock can
+	// outlive the status pipe for a moment (the dying process's handles close after the pipe's
+	// EOF); reconcile then attaches a poll watcher, which this launch watch must not shadow.
+	delete(m.watching, rid)
 	if err := m.reconcileLocked(rec); err != nil {
 		m.Logf("reconcile after shim exit %s: %v", rid, err)
 	}
@@ -95,9 +98,15 @@ func (m *Manager) pollWatch(rid string) {
 		if err == nil && rec != nil && !rec.Final() {
 			err = m.reconcileLocked(rec)
 		}
+		// A reconcile that settled the job (unknown) stopped watching it; finalizing it again on
+		// the next tick would repeat its event.
+		settled := !m.watching[rid]
 		m.mu.Unlock()
 		if err != nil {
 			m.Logf("adopt %s: %v", rid, err)
+		}
+		if settled {
+			return
 		}
 	}
 }
