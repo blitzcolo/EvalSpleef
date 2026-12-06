@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from evalspleef.control.cli.app import app
+from evalspleef.testing.fake_gateway import InMemoryGatewayAdmin
 
 
 def _batch_args(env: Path, args: list[str]) -> list[str]:
@@ -342,3 +344,38 @@ def test_freeze_record_covers_the_judges_probe_report(
     judge_endpoint = record["judges"]["judgy"]["endpoint_id"]
     assert judge_endpoint.startswith("ep_judgy_")
     assert record["probe_report_ids"][judge_endpoint].startswith("pr_")
+
+
+def test_batch_run_republishes_routes_a_gateway_restart_dropped(
+    cli_runner: CliRunner,
+    args: list[str],
+    env: Path,
+    fake_admin: InMemoryGatewayAdmin,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evalspleef.testing.scripted_runner import ScriptedRound, ScriptedRunner
+
+    assert cli_runner.invoke(app, ["models", "register", "--model", "demo", *args]).exit_code == 0
+    assert cli_runner.invoke(app, ["models", "probe", "--model", "demo", *args]).exit_code == 0
+    routes = dict(fake_admin.routes)
+    assert routes
+    fake_admin.routes.clear()  # the gateway restarted after the probe
+    pushed: dict[str, object] = {}
+    upsert = fake_admin.upsert_route
+
+    async def recording_upsert(name: str, route: Any) -> None:
+        pushed[name] = route
+        await upsert(name, route)
+
+    monkeypatch.setattr(fake_admin, "upsert_route", recording_upsert)
+    rounds = [ScriptedRound(files={"answer.json": "{}"}, final_message="done")]
+    monkeypatch.setattr(
+        "evalspleef.control.cli.context.AppContext.runner_classes",
+        lambda self: {"scripted": lambda: ScriptedRunner(rounds)},  # type: ignore[dict-item]
+    )
+
+    run = cli_runner.invoke(app, ["batch", "run", *_batch_args(env, args)])
+
+    assert run.exit_code == 0, run.output
+    # The end of the batch retires the endpoint and removes its route again.
+    assert pushed == routes

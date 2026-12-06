@@ -428,6 +428,9 @@ async def _batch_run(
             budget_approved=plan.budget.within_cap,
             judge_facts=judge_facts,
         )
+        # The gateway holds routes in memory: a restart since the probe dropped them.
+        judge_ids = {fact.endpoint_id for fact in judge_facts.values() if fact.endpoint_id}
+        await manager.publish_routes(sorted(set(endpoint_ids) | judge_ids))
         if batch_config.endpoint_policy.warm_before_run:
             warm = await manager.warm(endpoint_ids, 1)
             for endpoint_id, warm_result in sorted(warm.items()):

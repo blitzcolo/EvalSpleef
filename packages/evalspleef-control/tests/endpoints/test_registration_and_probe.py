@@ -370,3 +370,23 @@ async def test_deployment_probe_timeout_raises_the_probe_client_timeout(
     default = await world.manager.register(spec_factory(slug="default"))
     await world.manager.probe(default.endpoint_id)
     assert transport.read_timeouts[start] == 30.0
+
+
+async def test_publish_routes_restores_admitted_routes_after_a_gateway_restart(
+    make_world: MakeWorld, spec_factory: SpecFactory
+) -> None:
+    world = await make_world(mode="external")
+    ready = await world.manager.register(spec_factory())
+    await world.manager.probe(ready.endpoint_id)
+    ready_name = public_name(ready.endpoint_id)
+    route = world.admin.routes[ready_name]
+    world.server.reported_model = "drifted-model"
+    failed = await world.manager.register(spec_factory(slug="other"))
+    await world.manager.probe(failed.endpoint_id)
+    assert (await world.manager.get(failed.endpoint_id)).state is EndpointState.PROBE_FAILED
+    world.admin.routes.clear()  # what a gateway restart leaves behind
+
+    published = await world.manager.publish_routes([ready.endpoint_id, failed.endpoint_id])
+
+    assert published == [ready_name]
+    assert world.admin.routes == {ready_name: route}

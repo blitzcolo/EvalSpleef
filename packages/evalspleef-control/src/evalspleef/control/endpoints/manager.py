@@ -556,6 +556,28 @@ class EndpointManager:
             await self.probe(endpoint_id, batch_id=batch_id)
         return await self.get(endpoint_id)
 
+    async def publish_routes(self, endpoint_ids: Iterable[str]) -> list[str]:
+        """Push the route and price of each admitted endpoint again; the names pushed.
+
+        The gateway keeps routes in memory, so a gateway restart drops them while the store
+        still holds admitted endpoints. Both calls are idempotent upserts from the stored
+        handle, the same route the probe registered; an endpoint that is not warmable (a
+        failed probe removed its route on purpose) is skipped.
+        """
+        published: list[str] = []
+        for endpoint_id in endpoint_ids:
+            handle = await self.get(endpoint_id)
+            if handle.state not in _WARMABLE:
+                continue
+            current = handle.state
+            route = self._provider(handle).upstream(handle)
+            handle.state = current
+            name = public_name(endpoint_id)
+            await self._gateway.upsert_route(name, route)
+            await self._gateway.set_price(name, self._price_for(handle.model))
+            published.append(name)
+        return published
+
     async def probe(self, endpoint_id: str, *, batch_id: str | None = None) -> ProbeReport:
         """Run P-01..P-15; on success mark READY, store the report and register route + price."""
         handle = await self.get(endpoint_id)
