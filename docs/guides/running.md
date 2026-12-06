@@ -39,6 +39,12 @@ uv run python scripts/build_templates.py --env logic-001 --env data-001   # seve
 
 Each instance boots its own carrier's build: the registry key is the instance name or its adapter name. `batch plan`, `freeze` and `run` refuse an environment whose carrier builds differ from the baseline, because grades from two carriers are comparable only when the agent saw the same toolchain. Pass `--no-cache` when you rebuild for a comparison, so both builds resolve the same package versions. Carriers whose templates are built on their own host (tart macOS images, hyperv golden VHDX, libvirt qcow2, device profiles) refuse the build with `CapabilityNotSupported`.
 
+#### Shell layers and in-sandbox shells
+
+A native shell that runs inside the sandbox brings its CLI as a template layer, so packs run by other shells do not carry it. `spleef templates build --env <env> --layer claude-code --carrier <carrier>` builds `templates/shells/claude-code` on the environment's registered build for that carrier and records it as `<env>+claude-code` with the digest of the build it sits on. Cells whose shell needs a layer run on the layered template (their trials, guards and freeze record name it); `batch plan` skips them with the build command when the layer is missing or was built on an earlier template.
+
+An in-sandbox shell calls the gateway from inside the sandbox, through a per-trial egress proxy that lets it reach the gateway with any method and nothing else (a pack whose network is `off` becomes "gateway only"). The docker carrier needs an `egress` section (`image` built from `deploy/docker/egress.Dockerfile`, `log_dir` for the audit logs) and providers.yaml `gateway.public_url` must be an address that proxy reaches: `http://host.docker.internal:<port>` on Docker Desktop; on Linux, bind the gateway to the `docker0` address (`SPLEEF_GATEWAY_HOST=172.17.0.1`) and use that address, since containers reach neither the host's 127.0.0.1 nor a `host.docker.internal` name there. The pack must list `in-sandbox` in `runtime.execution_modes`. `config/examples/quickstart/claude-code/` and QUICKSTART.md section 7 are a working setup.
+
 ### `models.yaml`: the models under test, judges and simulated users
 
 One entry per model, immutable per `(slug, spec_version)`: bump `spec_version` on any change. `config/examples/models.yaml` is a commented example. The fields that matter most:

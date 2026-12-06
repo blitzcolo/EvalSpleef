@@ -1,0 +1,16 @@
+# The quickstart batch with Claude Code as the shell of the model (in-sandbox mode).
+batch: 2026-12-b2 # YYYY-MM-bN (PRD A.1); use a new id for every batch you run
+models: [deepseek-flash]
+shells:
+  unified: terminus
+  native: {deepseek-flash: claude-code}
+tasks:
+  include: [logic-001]
+epochs: 1
+budget:
+  max_total_usd: 5
+endpoint_policy:
+  warm_before_run: true
+  retire_after: sleep
+judges: []
+pricing_table: "2026-11"

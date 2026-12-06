@@ -1,0 +1,29 @@
+# Claude Code as the agent: it runs inside the sandbox and calls the gateway itself, so the
+# sandbox gets a per-trial egress proxy (the gateway is the only host it reaches) and the
+# gateway needs an address the proxy can reach. QUICKSTART.md section 7 sets both.
+model_accounts:
+  deepseek:
+    adapter: openai-compatible
+    base_url: https://api.deepseek.com
+    api_key_ref: env://DEEPSEEK_API_KEY
+
+sandbox_instances:
+  local-docker:
+    adapter: docker
+    config:
+      runtime: runc
+      egress:
+        image: spleef-egress:latest # docker build -t spleef-egress:latest -f deploy/docker/egress.Dockerfile .
+        log_dir: .state/egress # per-trial DNS and URL audit logs
+    limits:
+      max_concurrency: 2
+
+routes:
+  - when: {os: linux}
+    prefer: [local-docker]
+  - when: {role: verifier}
+    prefer: [local-docker]
+
+gateway:
+  internal_url: "${SPLEEF_GATEWAY_URL}" # what the CLI and the probes call
+  public_url: "${SPLEEF_GATEWAY_PUBLIC_URL}" # what the sandbox's egress proxy calls
