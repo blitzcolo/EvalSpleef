@@ -58,7 +58,13 @@ FLOW_V3_TYPES = {
     "sandbox.orphan.reaped",
 }
 
-BATCH_LEVEL_TYPES = {"batch.transitioned", "alert.raised"}
+BATCH_LEVEL_TYPES = {
+    "batch.transitioned",
+    "alert.raised",
+    "host.registered",
+    "host.lost",
+    "sandbox.extended",
+}
 
 
 def make_envelope(**overrides: object) -> EventEnvelope:

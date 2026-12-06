@@ -87,6 +87,13 @@ class EventType(StrEnum):
     # Batch-level event types proposed for PRD appendix B.8.
     BATCH_TRANSITIONED = "batch.transitioned"
     ALERT_RAISED = "alert.raised"
+    # Host registry moves proposed for PRD appendix B.8 (TECH-DESIGN 7.5): a dial-out host
+    # registered or resumed heartbeating, and a host silent past the loss window.
+    HOST_REGISTERED = "host.registered"
+    HOST_LOST = "host.lost"
+    # A lease's lifetime moved later while a manually interrupted trial holds its sandbox
+    # (PRD B.2 running -> paused_manual), proposed for PRD appendix A.2 and B.8.
+    SANDBOX_EXTENDED = "sandbox.extended"
 
 
 class UnknownEventType(ValueError):
