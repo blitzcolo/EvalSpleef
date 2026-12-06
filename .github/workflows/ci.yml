@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the commit-message lint reads the whole history
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.13.12"
+      - name: Install the workspace
+        run: uv sync --frozen --all-packages --all-extras --python 3.12
+      - name: Lint
+        run: uv run --frozen --no-sync ruff check .
+      - name: Format
+        run: uv run --frozen --no-sync ruff format --check .
+      - name: Types
+        run: uv run --frozen --no-sync mypy
+      - name: Architecture contracts
+        run: uv run --frozen --no-sync lint-imports
+      - name: Tests (the e2e tests need -m e2e and are skipped here)
+        run: uv run --frozen --no-sync pytest -q
+      - name: Commit messages
+        run: python3 scripts/lint_commit_msg.py --history
+
+  envlink:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: envlink
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: envlink/go.mod
+          cache-dependency-path: envlink/go.sum
+      - name: Format
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
+      - name: Tests
+        run: go test -race -count=1 ./...
+      - name: Cross builds
+        run: |
+          for target in linux/amd64 linux/arm64 windows/amd64; do
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build ./...
+          done

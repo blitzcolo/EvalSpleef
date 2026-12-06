@@ -24,6 +24,8 @@ python3 scripts/check_repo.py --run      # core tests and the self-test of every
 python3 scripts/lint_commit_msg.py --history
 ```
 
+CI (`.github/workflows/ci.yml`) runs the same checks on every push to `main` and every pull request: ruff, format, mypy, import contracts, pytest without the e2e tests, the commit-message lint, and gofmt, vet, `go test -race` and the cross builds of `envlink/`.
+
 Parallel agents run tools as `uv run --frozen --no-sync <tool>` and never run `uv lock`, `uv sync` or `uv add`.
 
 ## Run the command line
