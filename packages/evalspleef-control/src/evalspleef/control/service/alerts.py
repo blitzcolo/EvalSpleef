@@ -1,7 +1,10 @@
 """Operator alerts of the resident service (PRD FR-OPS-03, TECH-DESIGN section 12).
 
-Appendix B.8 has no alert event type, so an alert is an ``incident.opened`` event with payload
-``kind: alert`` in the ``control`` stream; ``spleef service alerts`` lists that stream. Every
+An alert is an ``alert.raised`` event in the ``control`` stream; ``spleef service alerts``
+lists that stream. Logs written before that type existed recorded an alert as
+``incident.opened`` with payload ``kind: alert``; :func:`alerts_in` reads both, so an upgraded
+service keeps the keys an older one raised. A failed duty stays an ``incident.opened`` notice
+(``kind: duty_failed``) in the same stream: it is an incident, not an alert. Every
 alert carries a deduplication key naming one occurrence (a batch's quota, a token's expiry
 date, an hour of cold starts), so re-running a duty, or a new leader replaying the log, never
 raises the same alert twice. The detectors are pure functions of rows, events and the time.
@@ -35,7 +38,7 @@ __all__ = [
 ]
 
 ALERT_STREAM = "control"
-_ALERT = "alert"
+_LEGACY_KIND = "alert"
 
 
 class AlertKind(StrEnum):
@@ -46,6 +49,7 @@ class AlertKind(StrEnum):
     FREQUENT_COLD_STARTS = "frequent_cold_starts"
     HEARTBEAT_LOST = "heartbeat_lost"
     ENDPOINT_IDLE = "endpoint_idle"
+    BATCH_ABORTED = "batch_aborted"
 
 
 @dataclass(frozen=True)
@@ -74,7 +78,8 @@ def alerts_in(events: Iterable[EventEnvelope]) -> list[Alert]:
             ts=event.ts,
         )
         for event in events
-        if event.type is EventType.INCIDENT_OPENED and event.payload.get("kind") == _ALERT
+        if event.type is EventType.ALERT_RAISED
+        or (event.type is EventType.INCIDENT_OPENED and event.payload.get("kind") == _LEGACY_KIND)
     ]
 
 
@@ -172,14 +177,14 @@ class AlertLog:
         """Record ``alert`` unless its key was raised before; True when it was recorded."""
         if alert.key in self._seen:
             return False
-        await self.record(
+        await self._append(
+            EventType.ALERT_RAISED,
             {
-                "kind": _ALERT,
                 "alert": str(alert.kind),
                 "key": alert.key,
                 "subject": alert.subject,
                 "detail": dict(alert.detail),
-            }
+            },
         )
         self._seen.add(alert.key)
         return True
@@ -191,14 +196,17 @@ class AlertLog:
         await self.raise_alert(Alert(AlertKind.ENDPOINT_IDLE, key, idle.endpoint_id, detail))
 
     async def record(self, payload: Mapping[str, Any]) -> None:
-        """Append one service notice (an alert or a failed duty) to the ``control`` stream."""
+        """Append one service incident (a failed duty) to the ``control`` stream."""
+        await self._append(EventType.INCIDENT_OPENED, payload)
+
+    async def _append(self, event_type: EventType, payload: Mapping[str, Any]) -> None:
         now = self._clock.now()
         await self._events.append(
             EventEnvelope(
                 event_id=new_event_id(clock=lambda: now),
                 ts=iso_utc(now),
                 batch_id=ALERT_STREAM,
-                type=EventType.INCIDENT_OPENED,
+                type=event_type,
                 actor=self._actor,
                 payload=dict(payload),
             )

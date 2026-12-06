@@ -1714,8 +1714,19 @@ async def _batch_run(
             for endpoint_id, warm_result in sorted(warm.items()):
                 typer.echo(f"warm {endpoint_id}: {warm_result.state.value}")
         run_result: BatchRunResult | None = None
+        from evalspleef.control.probes import SystemClock
+        from evalspleef.control.service import BatchOwner
+
+        # The owner lease is how the resident service tells this process died (Aborted).
+        owner = BatchOwner(
+            ctx.db,
+            plan.batch_id,
+            holder=f"{os.uname().nodename}:{os.getpid()}",
+            clock=SystemClock(),
+            ttl_s=30.0,
+        )
         try:
-            run_result = await driver.run()
+            run_result = await owner.hold(driver.run)
         finally:
             if batch_config.endpoint_policy.retire_after:
                 policy = cast("TeardownMode", batch_config.endpoint_policy.retire_after)

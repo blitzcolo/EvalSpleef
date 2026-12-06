@@ -23,6 +23,7 @@ from evalspleef.control.probes.clock import SystemClock, iso_utc
 from evalspleef.control.service import (
     ALERT_STREAM,
     AlertLog,
+    BatchOwnerLeases,
     Duties,
     Duty,
     DutyConfig,
@@ -99,6 +100,7 @@ async def _serve(
     def log(message: str) -> None:
         typer.echo(f"{iso_utc(clock.now())} {message}")
 
+    holder = f"{socket.gethostname()}:{os.getpid()}"
     async with AppContext(settings) as ctx:
         alerts = AlertLog(ctx.events, clock=clock, actor=_ACTOR)
         stores = ServiceStores(
@@ -108,6 +110,7 @@ async def _serve(
             grades=ctx.grades,
             hosts=ctx.hosts,
             endpoints=ctx.endpoints,
+            owners=BatchOwnerLeases(ctx.db, holder=f"{_ACTOR}:{holder}", clock=clock),
         )
         lease_manager = None
         endpoint_manager = None
@@ -137,12 +140,13 @@ async def _serve(
         service = ResidentService(
             leader=LeaderLease(
                 ctx.db,
-                holder=f"{socket.gethostname()}:{os.getpid()}",
+                holder=holder,
                 clock=clock,
                 ttl_s=leader_ttl_s,
             ),
             duties=[
                 Duty("project", 15.0, duties.project),
+                Duty("abort-dead", 15.0, duties.abort_dead),
                 Duty("expire-tickets", 300.0, duties.expire_tickets),
                 Duty("refresh-endpoints", 60.0, duties.refresh_endpoints),
                 Duty("expire-paused", 60.0, duties.expire_paused),

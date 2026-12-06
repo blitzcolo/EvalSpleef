@@ -10,7 +10,7 @@ import pytest_asyncio
 
 from evalspleef.control.batch.lifecycle import batch_transition_event
 from evalspleef.control.probes.clock import iso_utc
-from evalspleef.control.service import AlertLog, Duties, ServiceStores
+from evalspleef.control.service import AlertLog, BatchOwnerLeases, Duties, ServiceStores
 from evalspleef.control.store import BatchStateRepository, connect, migrate
 from evalspleef.control.store.db import Database
 from evalspleef.control.store.repos import GradeRepository, HostRepository, TrialRepository
@@ -39,6 +39,7 @@ def duties_for(world: Any, db: Database) -> Duties:
         grades=GradeRepository(db),
         hosts=HostRepository(db),
         endpoints=world.endpoints,
+        owners=BatchOwnerLeases(db, holder="control-service", clock=world.clock),
     )
     return Duties(
         stores,

@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from evalspleef.control.batch.lifecycle import BATCH_TRANSITION
+from evalspleef.control.batch.lifecycle import is_batch_transition
 from evalspleef.core.batch import BatchState
 from evalspleef.core.events import EventEnvelope, EventType
 
@@ -57,9 +57,7 @@ def _latest_run(events: Sequence[EventEnvelope]) -> Sequence[EventEnvelope]:
     starts = [
         position
         for position, event in enumerate(events)
-        if event.type is EventType.INCIDENT_OPENED
-        and event.payload.get("kind") == BATCH_TRANSITION
-        and event.payload.get("to_state") == BatchState.RUNNING.value
+        if is_batch_transition(event) and event.payload.get("to_state") == BatchState.RUNNING.value
     ]
     return events[starts[-1] :] if starts else events
 

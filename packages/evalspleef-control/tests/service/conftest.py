@@ -17,6 +17,7 @@ from evalspleef.control.service import (
     ALERT_STREAM,
     Alert,
     AlertLog,
+    BatchOwnerLeases,
     Duties,
     DutyConfig,
     ServiceStores,
@@ -140,6 +141,7 @@ async def world() -> AsyncIterator[ServiceWorld]:
         grades=GradeRepository(db),
         hosts=HostRepository(db),
         endpoints=EndpointRepository(db),
+        owners=BatchOwnerLeases(db, holder="control-service", clock=clock),
     )
 
     def make_duties(

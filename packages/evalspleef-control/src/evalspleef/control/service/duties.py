@@ -12,7 +12,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 
-from evalspleef.control.batch.lifecycle import BatchProjection, fold_batch_state
+from evalspleef.control.batch.lifecycle import (
+    BatchProjection,
+    batch_transition_event,
+    fold_batch_state,
+)
 from evalspleef.control.batch.operations import TrialOperations
 from evalspleef.control.endpoints import EndpointManager, HealthLoop
 from evalspleef.control.events.base import EventStore
@@ -25,7 +29,7 @@ from evalspleef.control.store.repos import (
     HostRepository,
     TrialRepository,
 )
-from evalspleef.core.batch import BatchState
+from evalspleef.core.batch import BatchMachine, BatchState
 from evalspleef.core.events import EventEnvelope, EventType
 from evalspleef.spi.model import EndpointState
 
@@ -39,8 +43,11 @@ from .alerts import (
     quota_alerts,
     token_alerts,
 )
+from .batch_owner import BatchOwnerLeases
 
 __all__ = ["Duties", "DutyConfig", "ServiceStores"]
+
+_ACTOR = "control-service"
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,7 @@ class ServiceStores:
     grades: GradeRepository
     hosts: HostRepository
     endpoints: EndpointRepository
+    owners: BatchOwnerLeases
 
 
 @dataclass
@@ -153,6 +161,42 @@ class Duties:
                 await self._raise(
                     [Alert(AlertKind.ORPHAN_SANDBOX, key, row.batch_id, {"reaped": count})]
                 )
+
+    async def abort_dead(self) -> None:
+        """Running batches whose owner lease lapsed move to the terminal Aborted state.
+
+        The fence comes first and the log is read after it: an owner writes its move out of
+        Running before it releases the lease, so a batch that finished is seen as finished.
+        A Running batch with no owner lease row predates owner leases and is left alone.
+        """
+        aborted = False
+        for row in await self._stores.batches.list_all():
+            if row.state != BatchState.RUNNING.value:
+                continue
+            owner = await self._stores.owners.get(row.batch_id)
+            if owner is None or not await self._stores.owners.fence(row.batch_id):
+                continue
+            latest = fold_batch_state(await self._stores.events.read(row.batch_id))
+            if latest is None or latest.state is not BatchState.RUNNING:
+                continue
+            move = BatchMachine(BatchState.RUNNING).move(
+                BatchState.ABORTED, reason="owner_lease_expired"
+            )
+            lapsed = iso_utc(owner.expires_at)
+            await self._stores.events.append(
+                batch_transition_event(
+                    row.batch_id,
+                    {**move, "owner": owner.holder, "owner_lease_expired_at": lapsed},
+                    ts=iso_utc(self._clock.now()),
+                    actor=_ACTOR,
+                )
+            )
+            key = f"{AlertKind.BATCH_ABORTED}:{row.batch_id}:{owner.acquired_at}"
+            detail = {"owner": owner.holder, "owner_lease_expired_at": lapsed}
+            await self._raise([Alert(AlertKind.BATCH_ABORTED, key, row.batch_id, detail)])
+            aborted = True
+        if aborted:
+            await self.project()
 
     async def expire_paused(self) -> None:
         """Invalidate trials paused for a human past the window (P5, appendix B.6)."""
