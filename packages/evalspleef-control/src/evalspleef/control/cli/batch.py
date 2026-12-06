@@ -155,7 +155,7 @@ async def _batch_plan(
                 typer.echo("\t".join(_plan_row(cell)))
             cap = f"{plan.budget.cap_usd:.2f}" if plan.budget.cap_usd is not None else "none"
             typer.echo(
-                f"cells: {len(plan.cells)} runnable, {len(plan.skipped_cells)} skipped; "
+                f"cells: {len(plan.runnable_cells)} runnable, {len(plan.skipped_cells)} skipped; "
                 f"worst-case spend {plan.budget.total_usd:.2f} USD (cap {cap} USD)"
             )
         return EXIT_SUCCESS

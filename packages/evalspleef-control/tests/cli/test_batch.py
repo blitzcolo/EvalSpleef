@@ -35,6 +35,30 @@ def test_plan_after_probe(cli_runner: CliRunner, args: list[str], env: Path) -> 
     assert plan["budget"]["within_cap"] is True
 
 
+def test_plan_summary_does_not_count_skipped_cells_as_runnable(
+    cli_runner: CliRunner, args: list[str], env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from evalspleef.control.cli.context import AppContext
+
+    build = AppContext.build_plan
+
+    async def first_cell_skipped(self: AppContext, batch: Any) -> Any:
+        plan = await build(self, batch)
+        skipped = replace(plan.cells[0], skip_reasons=("capability:test",), trials=())
+        return replace(plan, cells=(skipped, *plan.cells[1:]))
+
+    monkeypatch.setattr(AppContext, "build_plan", first_cell_skipped)
+    assert cli_runner.invoke(app, ["models", "register", "--model", "demo", *args]).exit_code == 0
+    assert cli_runner.invoke(app, ["models", "probe", "--model", "demo", *args]).exit_code == 0
+
+    result = cli_runner.invoke(app, ["batch", "plan", *_batch_args(env, args)])
+
+    assert result.exit_code == 0, result.output
+    assert "cells: 0 runnable, 1 skipped" in result.output
+
+
 def test_plan_requires_registered_models(cli_runner: CliRunner, args: list[str], env: Path) -> None:
     result = cli_runner.invoke(app, ["batch", "plan", *_batch_args(env, args)])
     assert result.exit_code == 1
