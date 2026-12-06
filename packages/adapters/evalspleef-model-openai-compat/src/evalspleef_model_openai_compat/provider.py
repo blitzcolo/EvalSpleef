@@ -381,12 +381,14 @@ class OpenAICompatibleProvider(ModelEndpointProvider):
         if not isinstance(reported, str) or not reported:
             return EndpointState.FAILED, "health response has no model field", None, False
         if reported != model:
-            return (
-                EndpointState.FAILED,
-                f"model mismatch: expected {model!r}, got {reported!r}",
-                None,
-                False,
-            )
+            aliases = handle.model.deployment.params.get("response_model_aliases", ())
+            if not isinstance(reported, str) or reported not in aliases:
+                return (
+                    EndpointState.FAILED,
+                    f"model mismatch: expected {model!r}, got {reported!r}",
+                    None,
+                    False,
+                )
         return EndpointState.READY, f"health request succeeded for {model}", None, False
 
     @staticmethod

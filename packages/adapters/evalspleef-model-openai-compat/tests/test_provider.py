@@ -234,6 +234,16 @@ async def test_status_failed_on_model_mismatch(server: FakeOpenAIServer) -> None
 # -- wake / teardown -----------------------------------------------------------
 
 
+async def test_status_accepts_a_declared_response_model_alias(server: FakeOpenAIServer) -> None:
+    server.reported_model = "some-other-model"
+    provider = make_provider()
+    handle = await deploy(
+        provider, make_spec(server.base_url, response_model_aliases=["some-other-model"])
+    )
+
+    assert await provider.status(handle) is EndpointState.READY
+
+
 async def test_wake_returns_warm_on_success(server: FakeOpenAIServer) -> None:
     provider = make_provider()
     handle = await deploy(provider, make_spec(server.base_url))
