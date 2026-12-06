@@ -472,6 +472,9 @@ async def _batch_run(
         typer.echo(run_result.report.to_markdown())
         for alert in run_result.alerts:
             typer.secho(f"scheduler alert: {alert}", fg=typer.colors.YELLOW, err=True)
+        manual_note = _manual_cells_note(run_result.report, judged=bool(batch_config.judges))
+        if manual_note is not None:
+            typer.secho(manual_note, fg=typer.colors.YELLOW, err=True)
 
         frozen_specs = [await ctx.model_registry.resolve(slug) for slug in batch_config.models]
         moved = await verify_mirrors(
@@ -502,6 +505,25 @@ async def _batch_run(
         if unfinished is not None:
             raise DomainError(unfinished)
         return EXIT_DOMAIN if moved or not projection.ok else EXIT_SUCCESS
+
+
+def _manual_cells_note(report: BatchReport, *, judged: bool) -> str | None:
+    """What to do about cells waiting in the manual-review queue, else None."""
+    manual = [cell for cell in report.build_cells() if cell.status == CellStatus.MANUAL]
+    if not manual:
+        return None
+    why = (
+        "a verification needs a human decision"
+        if judged
+        else "no judge panel is configured, so llm_judge rubric items stay inconclusive"
+    )
+    return (
+        f"note: {len(manual)} cell(s) wait in the manual-review queue: {why}. Add judges "
+        "to batch.yaml and verify again with `spleef trials resume --batch-id "
+        f"{report.batch_id} --trial-id <id> --reviewer <you> --reason <why> --batch "
+        "<batch.yaml>`, or record a decision with `spleef trials resolve` "
+        f"(trial ids: `spleef trials list --batch-id {report.batch_id}`)"
+    )
 
 
 def _pending_cells_error(report: BatchReport) -> str | None:
