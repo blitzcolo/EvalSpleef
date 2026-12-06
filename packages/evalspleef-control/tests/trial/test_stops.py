@@ -229,9 +229,14 @@ class _SilentRunner(ScriptedRunner):
         super().__init__()
         self.stops = 0
         self.sends = 0
+        self.starts = 0
 
     def watch_heartbeat(self, on_beat: Any) -> bool:
         return True
+
+    async def start(self, *args: Any, **kwargs: Any) -> None:
+        self.starts += 1
+        await super().start(*args, **kwargs)
 
     async def send(self, message: str, *, deadline_s: int) -> ShellTurn:
         self.sends += 1
@@ -241,6 +246,7 @@ class _SilentRunner(ScriptedRunner):
 
     async def stop(self) -> None:
         self.stops += 1
+        await super().stop()
 
 
 async def test_three_missed_heartbeats_end_the_turn_as_a_hung_agent(
@@ -252,7 +258,7 @@ async def test_three_missed_heartbeats_end_the_turn_as_a_hung_agent(
     task = asyncio.create_task(h.run())
     await asyncio.wait_for(clock.sleepers(2), timeout=10)  # the turn deadline and the watchdog
     clock.advance(45)
-    await asyncio.wait_for(task, timeout=10)
+    outcome = await asyncio.wait_for(task, timeout=10)
 
     (hung,) = [
         e for e in await h.of_type("incident.opened") if e.payload.get("kind") == "agent_hung"
@@ -260,6 +266,9 @@ async def test_three_missed_heartbeats_end_the_turn_as_a_hung_agent(
     assert (hung.payload["round"], hung.payload["missed_beats"]) == (1, 3)
     assert runner.stops >= 1
     assert runner.sends == 2  # the hang counts as a crash and gets the one crash retry
+    # The hung agent was stopped, so the retry starts it again in the same sandbox.
+    assert runner.starts == 2
+    assert outcome.status == "scored"
 
 
 class _BeatingRunner(ScriptedRunner):

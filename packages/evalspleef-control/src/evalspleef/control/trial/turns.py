@@ -46,6 +46,7 @@ class AgentTurns:
                 timed_out = True
             except AgentHung:
                 await agent_runner.stop()
+                attempt.agent_stopped = True
                 await attempt.journal.emit(
                     EventType.INCIDENT_OPENED,
                     {

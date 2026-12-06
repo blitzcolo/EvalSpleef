@@ -7,6 +7,7 @@ moving to another instance when a probe fails), then the trial key and ``trial.s
 from __future__ import annotations
 
 import asyncio
+import functools
 import tempfile
 from collections.abc import Mapping
 from dataclasses import fields
@@ -148,7 +149,8 @@ class Launch:
                 "versions": attempt.versions,
             },
         )
-        await agent_runner.start(
+        attempt.start_agent = functools.partial(
+            agent_runner.start,
             attempt.agent.sandbox,
             gateway_url=attempt.setup.endpoint.gateway_url,
             trial_key=attempt.key.secret,
@@ -160,6 +162,7 @@ class Launch:
                 max_wall_clock_s=budget.max_wall_clock_s,
             ),
         )
+        await attempt.start_agent()
         return staged.instruction
 
     async def _prepare_agent(

@@ -46,6 +46,10 @@ class RoundLoop:
                 if crash_retries >= MAX_CRASH_RETRIES:
                     raise RunnerCrashed("the agent runner crashed again after a retry")
                 crash_retries += 1
+                if attempt.agent_stopped:
+                    # A hung agent was stopped: the retry resumes it in the same sandbox (PRD B.4).
+                    await attempt.start_agent()
+                    attempt.agent_stopped = False
                 kind = "crash_retry"
                 continue
             if turn.stop_reason is StopReason.CANCELLED:

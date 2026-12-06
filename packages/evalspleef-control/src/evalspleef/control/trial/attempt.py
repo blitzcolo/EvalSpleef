@@ -19,6 +19,7 @@ from .protocols import FeedbackWriter
 from .types import Artifact, CheatSignal, TrialContext, TrialSetup
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from .runner import TrialRunner
@@ -37,6 +38,8 @@ class Attempt:
     writer: FeedbackWriter
     ctx: TrialContext
     scratch: Path
+    start_agent: Callable[[], Awaitable[None]]
+    """Starts the agent in the trial's sandbox; the crash retry calls it again after a hang."""
 
     def __init__(self, owner: TrialRunner, trial: PlannedTrial, leases: TrialLeases) -> None:
         self.owner = owner
@@ -59,6 +62,7 @@ class Attempt:
         self.last_failing: set[str] = set()
         self.key: TrialKey | None = None
         self.agent_runner: AgentRunner | None = None
+        self.agent_stopped = False
         self.scratch_created = False
 
     def record_dict(self) -> dict[str, Any]:
