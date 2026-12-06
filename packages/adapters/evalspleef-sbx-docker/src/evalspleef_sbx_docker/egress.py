@@ -148,9 +148,14 @@ class ManagedEgress:
                     try:
                         await self._ensure(start)
                     except DockerError as exc:
-                        raise SandboxCreateError(
-                            f"egress scope {scope_id} could not be started: {exc}"
-                        ) from exc
+                        detail = f"egress scope {scope_id} could not be started: {exc}"
+                        if exc.status == 404 and "image" in str(exc.message).lower():
+                            detail += (
+                                "; build the egress proxy image from the repository root: "
+                                f"docker build -t {self.config.image} "
+                                "-f deploy/docker/egress.Dockerfile ."
+                            )
+                        raise SandboxCreateError(detail) from exc
                 yield
             finally:
                 if not await self._sandboxes(scope_id):
