@@ -28,7 +28,7 @@ python3 scripts/check_repo.py                        # schemas and hash locks of
 
 ### Environment templates (`templates/`)
 
-Each Linux pack runs in a template built from `templates/<env>/`. Build the ones your batch uses on every carrier that will run them. A build goes through the carrier itself (`docker build`, or `container build` from the same Dockerfile for apple-container), then boots the result and measures `env-fingerprint` inside it: package-list hash, toolchain versions, user and permissions, PATH. It records the build in `templates/registry.json` under (environment, carrier), pinned by digest. The first carrier to build an environment becomes its baseline.
+Each Linux pack runs in a template built from `templates/<env>/`. Build the ones your batch uses on every carrier that will run them. A build goes through the carrier itself (`docker build`, or `container build` from the same Dockerfile for apple-container), then boots the result and measures `env-fingerprint` inside it: package-list hash, toolchain versions, user and permissions, PATH. It records the build in `templates/registry.json` under (environment, carrier), pinned by digest; the file is machine-local (its digests name images on this host) and git ignores it, so every clone builds its own. The first carrier to build an environment becomes its baseline.
 
 ```bash
 uv run spleef templates build --env logic-001 --carrier docker            # an adapter or a providers.yaml instance

@@ -25,7 +25,7 @@ git config core.hooksPath .githooks
 uv run spleef templates build --env logic-001 --carrier docker
 ```
 
-This builds the image the pack runs in and records its fingerprint in `templates/registry.json` (a local change; do not commit it).
+This builds the image the pack runs in and records its fingerprint in `templates/registry.json`, a machine-local file that git ignores.
 
 ## 3. Start the gateway (shell 1)
 

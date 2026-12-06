@@ -114,3 +114,7 @@ templates/**/output-*/
 # ---------- Profiling / benchmarks ----------
 *.prof
 .benchmarks/
+
+# ---------- Machine-local state ----------
+# Template builds are recorded per machine (digests of local images): spleef templates build
+templates/registry.json
