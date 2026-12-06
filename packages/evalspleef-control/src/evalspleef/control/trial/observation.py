@@ -97,13 +97,11 @@ class Observation:
             *result.failing_item_ids,
             *(item for item in result.inconclusive_item_ids if item in active),
         ]
-        evidence = {
-            item.item_id: item.evidence
-            for item in result.rubric
-            if item.verdict == "fail" and item.evidence
-        }
         tracker.observe(
-            round_no, failing, evidence=evidence, partial_item_ids=result.partial_item_ids
+            round_no,
+            failing,
+            evidence=result.failing_evidence,
+            partial_item_ids=result.partial_item_ids,
         )
         attempt.last_failing = set(failing)
         if attempt.history:

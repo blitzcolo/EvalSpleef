@@ -141,7 +141,7 @@ class Verification:
             tracker.observe(
                 tracker.last_round + 1,
                 final.failing_item_ids,
-                evidence={i.item_id: i.evidence for i in final.rubric if i.evidence},
+                evidence=final.failing_evidence,
                 partial_item_ids=final.partial_item_ids,
             )
         usage.judge_cost_usd += final.judge_cost_usd

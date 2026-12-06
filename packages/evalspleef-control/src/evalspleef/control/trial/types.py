@@ -178,6 +178,15 @@ class EvaluationResult:
         return tuple(item.item_id for item in self.rubric if item.verdict == "fail")
 
     @property
+    def failing_evidence(self) -> dict[str, tuple[Evidence, ...]]:
+        """Evidence of the failing items: what a defect records (docs/03-grading 6.2)."""
+        return {
+            item.item_id: item.evidence
+            for item in self.rubric
+            if item.verdict == "fail" and item.evidence
+        }
+
+    @property
     def partial_item_ids(self) -> tuple[str, ...]:
         return tuple(
             item.item_id for item in self.rubric if item.verdict == "fail" and item.partial
