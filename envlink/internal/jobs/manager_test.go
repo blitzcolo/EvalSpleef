@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -404,5 +405,53 @@ func waitFile(t *testing.T, path string) {
 			t.Fatalf("%s never appeared", path)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestNewJobCapsStayWithinTheLogBudget: jobs whose shims live (four background services) may
+// each fill their whole cap, so the caps they get together stay within the log budget; finished
+// jobs whose shims are gone count with the bytes they hold, not their caps.
+func TestNewJobCapsStayWithinTheLogBudget(t *testing.T) {
+	m, _ := testManager(t)
+	for _, rid := range []string{"done-0", "done-1", "done-2"} {
+		if err := Save(m.st, &Record{Rid: rid, Cap: state.JobCap, Started: true, Finished: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(m.st.LogDir(rid), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(m.st.LogDir(rid), "out.head"), make([]byte, 1024), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var live int64
+	for _, rid := range []string{"svc-0", "svc-1", "svc-2", "svc-3"} {
+		c := m.capForNewJob()
+		if c < state.MinJobCap || c > state.JobCap {
+			t.Fatalf("%s cap %d outside [%d, %d]", rid, c, state.MinJobCap, state.JobCap)
+		}
+		if err := Save(m.st, &Record{Rid: rid, Cap: c, Started: true}); err != nil {
+			t.Fatal(err)
+		}
+		// The test holds the job lock as the service's shim would.
+		lk, err := openJobLock(lockPath(m.st, rid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held, err := lk.try(); err != nil || !held {
+			t.Fatalf("lock %s: %v %v", rid, held, err)
+		}
+		t.Cleanup(func() { lk.close() })
+		live += c
+	}
+	if live > state.LogsBudget {
+		t.Fatalf("four live jobs hold caps of %d bytes, above the %d log budget", live, state.LogsBudget)
+	}
+	if first := m.capForNewJob(); live+first > state.LogsBudget {
+		t.Fatalf("a fifth job's cap %d takes the live caps (%d) past the budget", first, live)
+	}
+	// The first service saw only the finished jobs' few bytes, so it got the whole default cap.
+	if rec, err := Load(m.st, "svc-0"); err != nil || rec.Cap != state.JobCap {
+		t.Fatalf("svc-0 cap %v (%v), want %d: finished jobs count with their bytes", rec, err, state.JobCap)
 	}
 }

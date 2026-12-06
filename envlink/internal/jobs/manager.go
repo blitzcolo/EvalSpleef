@@ -395,16 +395,45 @@ func IsUnknownRid(err error) bool {
 	return errors.As(err, &e)
 }
 
-// capForNewJob shrinks the per-job cap with the remaining log budget, never below the floor
-// that keeps a command runnable.
+// capForNewJob gives a new job half of the log budget the other jobs leave free, at most JobCap
+// and never below the floor that keeps a command runnable. A job whose shim lives can still fill
+// its whole cap, even after it ended (a background process keeps writing), so it counts with its
+// cap; any other job's log can no longer grow and counts with the bytes it holds. Halving keeps
+// room for the jobs that follow, so the caps of jobs started together stay within the budget.
 func (m *Manager) capForNewJob() int64 {
-	used, err := logUsage(m.st.Logs)
+	recs, err := List(m.st)
 	if err != nil {
-		m.Logf("log usage: %v", err)
+		m.Logf("log budget: %v", err)
 	}
-	remaining := state.LogsBudget - used
-	cap := min(int64(state.JobCap), remaining)
-	return max(cap, int64(state.MinJobCap))
+	var committed int64
+	for _, r := range recs {
+		if r.Reclaimed {
+			continue
+		}
+		if m.shimLiveLocked(r.Rid) {
+			committed += r.Cap
+			continue
+		}
+		used, err := logUsage(m.st.LogDir(r.Rid))
+		if err != nil {
+			m.Logf("log usage of %s: %v", r.Rid, err)
+		}
+		committed += used
+	}
+	free := int64(state.LogsBudget) - committed
+	return max(min(int64(state.JobCap), free/2), int64(state.MinJobCap))
+}
+
+// shimLiveLocked reports whether a shim holds rid's job lock; a lock that cannot be probed
+// counts as held.
+func (m *Manager) shimLiveLocked(rid string) bool {
+	lk, err := openJobLock(lockPath(m.st, rid))
+	if err != nil {
+		return true
+	}
+	defer lk.close()
+	free, err := lk.try()
+	return err != nil || !free
 }
 
 func logUsage(dir string) (int64, error) {
