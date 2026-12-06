@@ -15,6 +15,7 @@ import socket
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import typer
 
@@ -38,6 +39,18 @@ from evalspleef.control.store import BatchStateRepository
 from ._shared import EVENTS_OPT, JSON_OPT, STATE_OPT, STORE_OPT, emit_json, emit_table, run_coro
 from .context import AppContext, Settings
 from .errors import EXIT_SUCCESS
+
+
+def without_password(url: str) -> str:
+    """``url`` with any password replaced by ``***``, for logs (AGENTS rule 5)."""
+    parts = urlsplit(url)
+    if parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return urlunsplit(parts._replace(netloc=f"{parts.username}:***@{host}"))
+
 
 __all__ = ["service_app"]
 
@@ -164,7 +177,7 @@ async def _serve(
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, stop.set)
-        log(f"serving store {settings.store_url}")
+        log(f"serving store {without_password(settings.store_url)}")
         await service.run(stop)
         log("stopped")
     return EXIT_SUCCESS
