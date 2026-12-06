@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-06)
+
+The second internal build: Claude Code runs as the agent, trials can be paused and resumed, dial-out hosts run trials, and the gaps testers of 0.1.0 would hit are closed. `QUICKSTART.md` section 7 sets up Claude Code.
 
 ### Added
 
+- Claude Code lives in its own template layer: `spleef templates build --env <env> --layer claude-code` builds it on the environment's template, only claude-code cells use it, and `batch plan` names the build command when it is missing or older than the template. The logic-001 image is back to 205 MB for every other shell.
+- `config/examples/quickstart/claude-code/` and QUICKSTART section 7: the egress proxy image, the `egress` provider section, `gateway.public_url` for Docker Desktop and for Linux.
 - `spleef trials pause` interrupts a running trial: the trial key and the sandbox lifetime are extended, the agent is suspended with its session kept, and paused time does not count against the wall-clock budget. `spleef trials resume --to running` continues it on the same sandbox and endpoint; a pause left past its window ends the trial invalid and destroys the sandbox. Recorded with the `sandbox.extended` event and the `pause_requested`/`manual_interrupt`/`manual_resume` incidents.
 - Claude Code runs in-sandbox for real (pinned CLI 2.1.318, real trials on the stock path); Codex CLI and OpenCode remain stubs. Its defaults live in the sandbox's `~/.claude/settings.json` (side traffic, auto-memory and tool search off, 5 client retries, a 15-minute API timeout, no co-author trailer), and `shell_version` carries their digest. `claude-code-codemode` is the same shell with Claude Code's experimental code mode on, recorded under its own slug and digest. Both ran for real against the official Anthropic API through the gateway. In-sandbox shells reach the gateway through `gateway.public_url`, the egress policy allows any method to the gateway host, and a network-off pack with an in-sandbox shell means "gateway only".
 - `spleef trials resume`: a trial paused in verification (no judges, judges failed or disagreed) is verified again on the evidence kept at the pause, in a fresh verifier, and graded; its judge spend is booked.
@@ -12,6 +16,11 @@
 ### Changed
 
 - A trial paused in verification no longer expires after 30 minutes; only a trial a human interrupted while running does.
+- `templates/registry.json` is machine-local and no longer tracked: its digests name images built on one host, so every clone builds its own and a local build no longer dirties the tree.
+- `spleef batch run` says what to do with cells left in the manual-review queue (no judge panel, `trials resume`, `trials resolve`).
+- A trial whose egress proxy image is missing fails with the `docker build` command that makes it.
+- `spleef batch plan` no longer counts skipped cells as runnable in its summary line.
+- QUICKSTART covers installing through a PyPI mirror (a uv proxy index, so the lockfile is used as it is) where files.pythonhosted.org is slow.
 
 ### Fixed
 
@@ -31,6 +40,20 @@
 - A Postgres store populated by an earlier build migrates to head with its data (real `postgres:16`).
 - Apple Container: I1-I9 preflight probes exit 0 on real VMs (`container` 1.7.1).
 - envlink: a disconnect past the grace period, with its temporary files, on real Docker.
+- A claude-code trial on the layered template, through the egress proxy, with DeepSeek through the gateway (hidden tests 7/7) on Docker Desktop.
+- Native Linux (Ubuntu 24.04 x86_64, Docker 29): a fresh clone installs with `uv sync --locked --all-packages --all-extras`; the template and the claude-code layer build there; with the Docker Desktop settings a container cannot reach the gateway (`host.docker.internal` does not resolve, 127.0.0.1 refuses), and with the gateway bound to `docker0` a claude-code trial ran through the egress proxy (every request a POST to the gateway, answered 200) against the scripted fake model.
+
+### Known limits
+
+- Codex CLI and OpenCode are stubs and the Inspect runner has not run for real; Claude Code is the one native shell that has.
+- Judges are not calibrated: the agreement thresholds need labelled data. `agent_judge` has only run with a scripted judge model.
+- Every carrier other than local Docker and Apple Container (Tart, Hyper-V, libvirt, Kubernetes, E2B, Windows Sandbox, device pool) is tested only against fakes; Novita is discontinued. Dial-out hosts ran on one machine over loopback, not through a real NAT.
+- Pack images are built on each machine (`spleef templates build`) and not pinned to registry digests.
+- One epoch without judges ends in the manual queue, not with a tier: a cell needs at least 2 epochs to be ranked and `llm_judge` items need a judge panel.
+- Pausing a running trial needs a carrier that extends a sandbox's lifetime (Docker) and the gateway's key extension; elsewhere the pause is refused.
+- The command line and the control plane have no authentication; the gateway admin plane has one bearer token. The compose stack reaches the Docker socket, which means root on the Docker host, and was verified on Docker Desktop only.
+- envlink relays are deployed only on this Mac and the test VPS; under heavy loss on Docker Desktop its liveness still misjudges.
+- CI is defined but has not run on GitHub (nothing is pushed).
 
 ## 0.1.0 (internal test release)
 
