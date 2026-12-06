@@ -14,13 +14,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import tempfile
 from pathlib import Path
 
 from evalspleef.spi.runner import AgentRunner, RunnerBudget, ShellTurn, StopReason, TokenUsage
 from evalspleef.spi.sandbox import Sandbox
 
-from .common import Clock, SystemClock
+from .common import Clock, InterruptClock, SystemClock
 
 
 class InspectRunner(AgentRunner):
@@ -30,6 +31,7 @@ class InspectRunner(AgentRunner):
     version = "0.1.0"
     supported_modes = frozenset({"remote-tools"})
     required_protocol = "chat_completions"
+    supports_interrupt = True
 
     def __init__(
         self,
@@ -39,6 +41,8 @@ class InspectRunner(AgentRunner):
         extra_args: tuple[str, ...] = (),
     ) -> None:
         self._clock: Clock = clock if clock is not None else SystemClock()
+        self._interrupt = InterruptClock(self._clock)
+        self._proc: asyncio.subprocess.Process | None = None
         self._executable = executable
         self._extra_args = extra_args
         self._gateway_url = ""
@@ -67,7 +71,7 @@ class InspectRunner(AgentRunner):
     async def send(self, message: str, *, deadline_s: int) -> ShellTurn:
         if not self._started:
             raise RuntimeError("runner is not started")
-        turn_start = self._clock.now()
+        turn_start = self._interrupt.active_now()
         with tempfile.TemporaryDirectory(prefix="evalspleef-inspect-") as log_dir:
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -88,11 +92,13 @@ class InspectRunner(AgentRunner):
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # its own process group, so STOP/CONT reaches it
             )
+            self._proc = proc
+            work = asyncio.ensure_future(proc.communicate())
             try:
-                stdout_b, stderr_b = await asyncio.wait_for(
-                    proc.communicate(), timeout=max(1, deadline_s)
-                )
+                await self._interrupt.wait_active(work, turn_start + max(1, deadline_s))
+                stdout_b, stderr_b = work.result()
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
@@ -102,10 +108,10 @@ class InspectRunner(AgentRunner):
                     steps=1,
                     usage=TokenUsage(),
                     cost_usd=0.0,
-                    duration_s=self._clock.now() - turn_start,
+                    duration_s=self._interrupt.active_now() - turn_start,
                     trace_ref=None,
                 )
-            duration = self._clock.now() - turn_start
+            duration = self._interrupt.active_now() - turn_start
             if proc.returncode != 0:
                 return ShellTurn(
                     stop_reason=StopReason.CRASH,
@@ -143,6 +149,17 @@ class InspectRunner(AgentRunner):
                 duration_s=duration,
                 trace_ref=None,
             )
+
+    async def interrupt(self) -> None:
+        """SIGSTOP the eval's process group; the pending turn stays until :meth:`resume`."""
+        self._interrupt.interrupt()
+        if self._proc is not None and self._proc.returncode is None:
+            os.killpg(self._proc.pid, signal.SIGSTOP)
+
+    async def resume(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            os.killpg(self._proc.pid, signal.SIGCONT)
+        self._interrupt.resume()
 
     async def stop(self) -> None:
         """Nothing to kill: each ``send`` runs a one-shot subprocess."""

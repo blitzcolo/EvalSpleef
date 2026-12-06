@@ -34,6 +34,63 @@ _SK_PATTERN = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
 HEARTBEAT_INTERVAL_S = 15.0
 
 
+class InterruptClock:
+    """A runner's own clock while a human suspends it (PRD B.2 人工中断).
+
+    ``paused_s`` is the suspended time so far; ``active_now`` excludes it, so a runner's
+    deadline and its turn duration never count the time the agent was stopped.
+    """
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self.paused_s = 0.0
+        self._since: float | None = None
+        self.changed = asyncio.Event()
+
+    @property
+    def suspended(self) -> bool:
+        return self._since is not None
+
+    def interrupt(self) -> None:
+        if self._since is None:
+            self._since = self._clock.now()
+            self.changed.set()
+
+    def resume(self) -> None:
+        if self._since is not None:
+            self.paused_s += self._clock.now() - self._since
+            self._since = None
+            self.changed.set()
+
+    def active_now(self) -> float:
+        paused = self.paused_s
+        if self._since is not None:
+            paused += self._clock.now() - self._since
+        return self._clock.now() - paused
+
+    async def wait_active(self, work: asyncio.Future[Any], deadline_active: float) -> None:
+        """Return when ``work`` finishes; raise ``TimeoutError`` once ``deadline_active``
+        (an :meth:`active_now` value) passes. Suspended time does not move the deadline."""
+        while True:
+            if work.done():
+                return
+            self.changed.clear()
+            if self.suspended:
+                await self.changed.wait()
+                continue
+            remaining = deadline_active - self.active_now()
+            if remaining <= 0:
+                raise TimeoutError
+            timer = asyncio.ensure_future(self._clock.sleep(remaining))
+            changed = asyncio.ensure_future(self.changed.wait())
+            try:
+                await asyncio.wait({work, timer, changed}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                timer.cancel()
+                changed.cancel()
+                await asyncio.gather(timer, changed, return_exceptions=True)
+
+
 class Clock(Protocol):
     """Time source; satisfied by SystemClock/FakeClock in evalspleef-testing."""
 

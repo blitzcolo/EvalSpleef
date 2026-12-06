@@ -32,6 +32,7 @@ from . import tracing
 from .common import (
     Clock,
     Heartbeat,
+    InterruptClock,
     LoopDetector,
     SystemClock,
     ToolArgumentsError,
@@ -161,6 +162,7 @@ class UnifiedShellRunner(AgentRunner):
     version = "0.1.0"
     supported_modes = frozenset({"remote-tools"})
     required_protocol = "chat_completions"
+    supports_interrupt = True
 
     def __init__(
         self,
@@ -193,6 +195,9 @@ class UnifiedShellRunner(AgentRunner):
         # control plane can wire it to its own reporting without this package
         # depending on it.
         self._on_heartbeat = heartbeat
+        self._interrupt = InterruptClock(self._clock)
+        self._awake = asyncio.Event()
+        self._awake.set()
 
         self._sandbox: Sandbox | None = None
         self._budget: RunnerBudget | None = None
@@ -223,7 +228,7 @@ class UnifiedShellRunner(AgentRunner):
         self._sandbox = sandbox
         self._budget = budget
         self._model_alias = model_alias
-        self._started_at = self._clock.now()
+        self._started_at = self._interrupt.active_now()
         self._client = AsyncOpenAI(
             base_url=gateway_url,
             api_key=trial_key,
@@ -246,9 +251,9 @@ class UnifiedShellRunner(AgentRunner):
         if self._sandbox is None or self._client is None or self._budget is None:
             raise RuntimeError("runner is not started")
         budget = self._budget
-        turn_start = self._clock.now()
-        started_at = self._started_at if self._started_at is not None else turn_start
-        deadline = min(turn_start + deadline_s, started_at + budget.max_wall_clock_s)
+        active_start = self._interrupt.active_now()
+        started_active = self._started_at if self._started_at is not None else active_start
+        deadline = min(active_start + deadline_s, started_active + budget.max_wall_clock_s)
 
         self._messages.append({"role": "user", "content": message})
         if self._transcript is not None:
@@ -265,10 +270,13 @@ class UnifiedShellRunner(AgentRunner):
         ) as turn_span:
             async with Heartbeat(self._clock, self._heartbeat_interval_s, self._beat):
                 while True:
+                    # Between steps the loop holds here while a human interrupted the trial;
+                    # the conversation, the tools and the turn stay exactly as they were.
+                    await self._awake.wait()
                     if self._cancelled:
                         stop = StopReason.CANCELLED
                         break
-                    if self._clock.now() >= deadline:
+                    if self._interrupt.active_now() >= deadline:
                         stop = StopReason.TIMEOUT
                         break
                     if self._total_tokens >= budget.max_total_tokens:
@@ -313,6 +321,7 @@ class UnifiedShellRunner(AgentRunner):
                     clarification: str | None = None
                     for call in tool_calls:
                         steps += 1
+                        await self._awake.wait()
                         if call.type != "function":
                             await self._append_tool(
                                 call.id, "tool error: unsupported tool call type"
@@ -348,7 +357,7 @@ class UnifiedShellRunner(AgentRunner):
                         break
             turn_span.set_attribute("runner.stop_reason", str(stop))
 
-        duration = self._clock.now() - turn_start
+        duration = self._interrupt.active_now() - active_start
         turn = ShellTurn(
             stop_reason=stop,
             final_message=final_message,
@@ -379,6 +388,15 @@ class UnifiedShellRunner(AgentRunner):
             self._transcript.close()
         if self._client is not None and self._http_client is None:
             await self._client.close()
+
+    async def interrupt(self) -> None:
+        """Pause the loop at its next step, keeping the conversation; the turn stays pending."""
+        self._awake.clear()
+        self._interrupt.interrupt()
+
+    async def resume(self) -> None:
+        self._interrupt.resume()
+        self._awake.set()
 
     def cancel(self) -> None:
         """Ask the running ``send`` loop to end with ``StopReason.CANCELLED``."""

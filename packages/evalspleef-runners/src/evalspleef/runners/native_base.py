@@ -21,7 +21,7 @@ from evalspleef.spi.runner import AgentRunner, RunnerBudget, ShellTurn, StopReas
 from evalspleef.spi.sandbox import Sandbox
 
 from . import tracing
-from .common import Clock, SystemClock
+from .common import Clock, InterruptClock, SystemClock
 
 WORKSPACE = "/workspace"
 
@@ -67,6 +67,7 @@ class NativeShellRunner(AgentRunner):
 
     supported_modes = frozenset({"in-sandbox"})
     version = "0.1.0"
+    supports_interrupt = True
 
     #: Executable name inside the sandbox template.
     cli: str = ""
@@ -80,6 +81,7 @@ class NativeShellRunner(AgentRunner):
         turn_args: tuple[str, ...] = ("--turn",),
     ) -> None:
         self._clock: Clock = clock if clock is not None else SystemClock()
+        self._interrupt = InterruptClock(self._clock)
         if cli is not None:
             self.cli = cli
         if not self.cli:
@@ -181,7 +183,7 @@ class NativeShellRunner(AgentRunner):
     async def send(self, message: str, *, deadline_s: int) -> ShellTurn:
         if not self._started or self._sandbox is None:
             raise RuntimeError("runner is not started")
-        turn_start = self._clock.now()
+        turn_start = self._interrupt.active_now()
         # Sandboxes that remap the workspace only translate cwd, so file arguments
         # stay relative to /workspace (the turn exec's cwd).
         with tracing.tracer().start_as_current_span(
@@ -189,21 +191,33 @@ class NativeShellRunner(AgentRunner):
         ) as turn_span:
             message_file = f"{self.home_rel}/turn-{uuid.uuid4().hex}.txt"
             await self._upload_text(f"{WORKSPACE}/{message_file}", message)
-            result = await self._sandbox.exec(
-                self.next_turn_argv(message_file),
-                cwd=WORKSPACE,
-                user="agent",
-                env=self.whitelist_env(),
-                timeout_s=max(1, deadline_s),
+            work = asyncio.ensure_future(
+                self._sandbox.exec(
+                    self.next_turn_argv(message_file),
+                    cwd=WORKSPACE,
+                    user="agent",
+                    env=self.whitelist_env(),
+                    # Real-time backstop: the deadline plus the time suspended before this turn.
+                    timeout_s=max(1, deadline_s + int(self._interrupt.paused_s)),
+                )
             )
-            if result.timed_out:
+            try:
+                await self._interrupt.wait_active(work, turn_start + deadline_s)
+                result = work.result()
+            except TimeoutError:
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+                await self._signal("KILL")
                 outcome = TurnOutcome(StopReason.TIMEOUT, None)
             else:
-                outcome = self.parse_turn(
-                    result.stdout.decode("utf-8", errors="replace"),
-                    result.stderr.decode("utf-8", errors="replace"),
-                    result.exit_code,
-                )
+                if result.timed_out:
+                    outcome = TurnOutcome(StopReason.TIMEOUT, None)
+                else:
+                    outcome = self.parse_turn(
+                        result.stdout.decode("utf-8", errors="replace"),
+                        result.stderr.decode("utf-8", errors="replace"),
+                        result.exit_code,
+                    )
             turn_span.set_attribute("runner.stop_reason", str(outcome.stop_reason))
         return ShellTurn(
             stop_reason=outcome.stop_reason,
@@ -211,9 +225,19 @@ class NativeShellRunner(AgentRunner):
             steps=outcome.steps,
             usage=outcome.usage,
             cost_usd=0.0,  # the gateway's cost ledger is authoritative
-            duration_s=self._clock.now() - turn_start,
+            duration_s=self._interrupt.active_now() - turn_start,
             trace_ref=None,
         )
+
+    async def interrupt(self) -> None:
+        """SIGSTOP the CLI's process group; the session and the pending turn stay."""
+        self._interrupt.interrupt()
+        await self._signal("STOP")
+
+    async def resume(self) -> None:
+        """SIGCONT it; the turn continues where it stopped."""
+        await self._signal("CONT")
+        self._interrupt.resume()
 
     async def _signal(self, signal: str) -> None:
         """Signal the serve group and every CLI process (a turn exec has its own group)."""

@@ -40,6 +40,9 @@ class ScriptedRound:
     usage: TokenUsage = field(default_factory=TokenUsage)
     cost_usd: float = 0.0
     duration_s: float = 0.0
+    hold: asyncio.Event | None = None
+    """Models a long turn: the round waits for this event before it acts, so a test can act
+    on a turn in flight without sleeping."""
 
 
 class ScriptedRunner(AgentRunner):
@@ -49,6 +52,7 @@ class ScriptedRunner(AgentRunner):
     version = "0.1.0"
     supported_modes: frozenset[ExecutionMode] = frozenset({"remote-tools", "in-sandbox"})
     required_protocol: WireProtocol = "chat_completions"
+    supports_interrupt = True
 
     def __init__(self, rounds: Sequence[ScriptedRound] | None = None) -> None:
         self._rounds = list(rounds or [])
@@ -61,6 +65,12 @@ class ScriptedRunner(AgentRunner):
         self._trial_key: str | None = None
         self._model_alias: str | None = None
         self._budget: RunnerBudget | None = None
+        self._awake = asyncio.Event()
+        self._awake.set()
+        self.turn_started = asyncio.Event()
+        """Set when a turn begins; a test awaits it to know a turn is in flight."""
+        self.interrupts = 0
+        self.resumes = 0
 
     @staticmethod
     def noop() -> ScriptedRunner:
@@ -104,6 +114,9 @@ class ScriptedRunner(AgentRunner):
                 duration_s=0.0,
             )
         script = self._rounds[index]
+        self.turn_started.set()
+        if script.hold is not None:
+            await script.hold.wait()
         steps = await self._run_round(script)
         return ShellTurn(
             stop_reason=script.stop_reason,
@@ -117,6 +130,19 @@ class ScriptedRunner(AgentRunner):
     async def stop(self) -> None:
         """Idempotent; there is no agent process group to kill."""
         self._stopped = True
+
+    async def interrupt(self) -> None:
+        """Suspend: no step of the turn in flight runs until :meth:`resume`."""
+        self._awake.clear()
+        self.interrupts += 1
+
+    async def resume(self) -> None:
+        self._awake.set()
+        self.resumes += 1
+
+    @property
+    def suspended(self) -> bool:
+        return not self._awake.is_set()
 
     @property
     def received_messages(self) -> list[str]:
@@ -151,11 +177,14 @@ class ScriptedRunner(AgentRunner):
     async def _run_round(self, script: ScriptedRound) -> int:
         assert self._sandbox is not None
         steps = 0
+        await self._awake.wait()
         for relative, content in script.files.items():
+            await self._awake.wait()
             remote = relative if relative.startswith("/") else f"{WORKSPACE}/{relative}"
             await self._upload(content, remote)
             steps += 1
         for command in script.commands:
+            await self._awake.wait()
             result = await self._sandbox.exec(command, cwd=WORKSPACE)
             self._exec_results.append(result)
             steps += 1
