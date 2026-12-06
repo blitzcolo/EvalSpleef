@@ -1,7 +1,8 @@
 """Batch lifecycle machine (PRD appendix B.1, PRD FR-FLOW-01/02).
 
 A batch walks Draft -> Frozen -> Running -> Graded -> Audited -> Published ->
-Archived.  Two of those moves carry guards that the caller supplies as data:
+Archived.  A Running batch whose owning process died (its owner lease expired)
+moves to the terminal Aborted state instead of Graded.  Two of those moves carry guards that the caller supplies as data:
 
 * Draft -> Frozen freezes the plan and the version matrix (PRD FR-FLOW-01):
   the task-pack lint must be green, the budget approved, image digests pinned,
@@ -46,6 +47,8 @@ class BatchState(StrEnum):
     AUDITED = "audited"
     PUBLISHED = "published"
     ARCHIVED = "archived"
+    ABORTED = "aborted"
+    """Terminal: the batch process died while Running; a rerun starts a new lifecycle."""
 
 
 #: Lifecycle order, used only to make tuple results deterministic.
@@ -57,6 +60,7 @@ _ORDER: tuple[BatchState, ...] = (
     BatchState.AUDITED,
     BatchState.PUBLISHED,
     BatchState.ARCHIVED,
+    BatchState.ABORTED,
 )
 
 #: Legal edges.  ``Audited -> Running`` is the "audit found a problem, rerun"
@@ -64,11 +68,12 @@ _ORDER: tuple[BatchState, ...] = (
 TRANSITIONS: Mapping[BatchState, frozenset[BatchState]] = {
     BatchState.DRAFT: frozenset({BatchState.FROZEN}),
     BatchState.FROZEN: frozenset({BatchState.RUNNING}),
-    BatchState.RUNNING: frozenset({BatchState.GRADED}),
+    BatchState.RUNNING: frozenset({BatchState.GRADED, BatchState.ABORTED}),
     BatchState.GRADED: frozenset({BatchState.AUDITED}),
     BatchState.AUDITED: frozenset({BatchState.PUBLISHED, BatchState.RUNNING}),
     BatchState.PUBLISHED: frozenset({BatchState.ARCHIVED}),
     BatchState.ARCHIVED: frozenset(),
+    BatchState.ABORTED: frozenset(),
 }
 
 

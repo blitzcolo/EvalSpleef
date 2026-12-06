@@ -39,7 +39,9 @@ class EventType(StrEnum):
     """Every event type the platform may append.
 
     The first block is required by PRD appendix B.8; the second block is the
-    version-3 addition of PRD FR-FLOW-04.
+    version-3 addition of PRD FR-FLOW-04; the third block holds the batch-level
+    types proposed for appendix B.8 (batch lifecycle moves of B.1, operator
+    alerts of FR-OPS-03), which ``incident.opened`` carried before.
     """
 
     # PRD appendix B.8 required event types.
@@ -81,6 +83,10 @@ class EventType(StrEnum):
     PROVIDER_CAPABILITY_REJECT = "provider.capability.reject"
     HOST_DRAINED = "host.drained"
     SANDBOX_ORPHAN_REAPED = "sandbox.orphan.reaped"
+
+    # Batch-level event types proposed for PRD appendix B.8.
+    BATCH_TRANSITIONED = "batch.transitioned"
+    ALERT_RAISED = "alert.raised"
 
 
 class UnknownEventType(ValueError):

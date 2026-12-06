@@ -58,6 +58,8 @@ FLOW_V3_TYPES = {
     "sandbox.orphan.reaped",
 }
 
+BATCH_LEVEL_TYPES = {"batch.transitioned", "alert.raised"}
+
 
 def make_envelope(**overrides: object) -> EventEnvelope:
     values: dict[str, object] = {
@@ -77,7 +79,8 @@ def test_every_required_event_type_is_declared() -> None:
     declared = {str(event_type) for event_type in EventType}
     assert declared >= B8_TYPES
     assert declared >= FLOW_V3_TYPES
-    assert len(declared) == len(B8_TYPES) + len(FLOW_V3_TYPES)
+    assert declared >= BATCH_LEVEL_TYPES
+    assert len(declared) == len(B8_TYPES) + len(FLOW_V3_TYPES) + len(BATCH_LEVEL_TYPES)
 
 
 def test_json_line_round_trip() -> None:

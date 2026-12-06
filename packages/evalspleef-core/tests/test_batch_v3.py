@@ -75,7 +75,7 @@ def test_happy_path_walks_every_state_and_returns_payloads() -> None:
             event_id="evt_01J00000000000000000000AB",
             ts="2026-11-06T12:00:00Z",
             batch_id="2026-11-b1",
-            type=EventType.INCIDENT_OPENED,
+            type=EventType.BATCH_TRANSITIONED,
             actor="batch-controller",
             payload=payload,
         )
@@ -90,15 +90,23 @@ def test_audit_failure_can_return_to_running() -> None:
     assert machine.state == BatchState.RUNNING
 
 
+def test_a_running_batch_can_abort_and_aborted_is_terminal() -> None:
+    machine = BatchMachine(BatchState.RUNNING)
+    payload = machine.move(BatchState.ABORTED, reason="owner_lease_expired")
+    assert (payload["from_state"], payload["to_state"]) == ("running", "aborted")
+    assert machine.legal_targets() == ()
+
+
 def test_transition_table_is_exactly_prd_appendix_b1() -> None:
     assert {
         BatchState.DRAFT: frozenset({BatchState.FROZEN}),
         BatchState.FROZEN: frozenset({BatchState.RUNNING}),
-        BatchState.RUNNING: frozenset({BatchState.GRADED}),
+        BatchState.RUNNING: frozenset({BatchState.GRADED, BatchState.ABORTED}),
         BatchState.GRADED: frozenset({BatchState.AUDITED}),
         BatchState.AUDITED: frozenset({BatchState.PUBLISHED, BatchState.RUNNING}),
         BatchState.PUBLISHED: frozenset({BatchState.ARCHIVED}),
         BatchState.ARCHIVED: frozenset(),
+        BatchState.ABORTED: frozenset(),
     } == TRANSITIONS
 
 
