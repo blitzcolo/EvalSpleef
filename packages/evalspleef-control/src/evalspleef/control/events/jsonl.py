@@ -129,9 +129,9 @@ class JsonlEventStore(EventStore):
             return True
 
         async def read(cursor: int) -> list[EventEnvelope]:
-            return await self.read(batch_id, trial_id=trial_id, after_seq=cursor)
+            return await self.read(batch_id, after_seq=cursor)
 
-        return follow_events(read, wait, after_seq=after_seq, wait_s=wait_s)
+        return follow_events(read, wait, after_seq=after_seq, wait_s=wait_s, trial_id=trial_id)
 
     async def close(self) -> None:
         async with self._lock:

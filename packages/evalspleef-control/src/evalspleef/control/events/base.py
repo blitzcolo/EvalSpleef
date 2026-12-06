@@ -100,6 +100,7 @@ async def follow_events(
     after_seq: int = 0,
     wait_s: float = 30.0,
     poll_s: float | None = None,
+    trial_id: str | None = None,
 ) -> AsyncIterator[EventEnvelope]:
     """Shared bounded-wait tailing loop used by the concrete stores.
 
@@ -108,6 +109,12 @@ async def follow_events(
     for stores that must also observe writers in other processes (SQL); the
     loop re-reads after every poll tick. Without ``poll_s`` a single timeout
     already spans the whole remaining ``wait_s`` budget.
+
+    ``read`` must return the whole batch stream, unfiltered: per-batch sequence
+    numbers have gaps in a single trial's events, so the cursor advances over
+    every event and ``trial_id`` only filters what is yielded. Filtering inside
+    ``read`` would advance the cursor past fewer events than the sequences it
+    skipped and yield the same event again.
     """
     cursor = after_seq
     loop = asyncio.get_running_loop()
@@ -120,7 +127,8 @@ async def follow_events(
         if events:
             for event in events:
                 cursor += 1
-                yield event
+                if trial_id is None or event.trial_id == trial_id:
+                    yield event
             deadline = loop.time() + wait_s
         remaining = deadline - loop.time()
         if remaining <= 0:

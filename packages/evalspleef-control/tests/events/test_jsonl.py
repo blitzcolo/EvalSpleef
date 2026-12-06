@@ -168,3 +168,35 @@ async def test_close_ends_pending_subscription(tmp_path: Path) -> None:
     await store.close()
     await asyncio.wait_for(finished.wait(), timeout=5.0)
     await task
+
+
+async def test_subscribe_with_trial_filter_yields_each_event_once(tmp_path: Path) -> None:
+    store = JsonlEventStore(tmp_path, fsync=False)
+    batch = "2026-11-b1"
+    a_first = make_event(batch, EventType.TRIAL_CREATED, trial_id="a", salt=1)
+    b_only = make_event(batch, EventType.TRIAL_CREATED, trial_id="b", salt=2)
+    a_second = make_event(batch, EventType.TRIAL_LEASED, trial_id="a", salt=3)
+    a_third = make_event(batch, EventType.TRIAL_STARTED, trial_id="a", salt=4)
+    received: list[EventEnvelope] = []
+    two = asyncio.Event()
+    last = asyncio.Event()
+
+    async def consume() -> None:
+        async for event in store.subscribe(batch, trial_id="a", wait_s=5.0):
+            received.append(event)
+            if len(received) == 2:
+                two.set()
+            if event == a_third:
+                last.set()
+
+    task = asyncio.create_task(consume())
+    for event in (a_first, b_only, a_second):
+        await store.append(event)
+    await asyncio.wait_for(two.wait(), timeout=5.0)
+    await store.append(a_third)
+    await asyncio.wait_for(last.wait(), timeout=5.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert received == [a_first, a_second, a_third]
+    await store.close()
