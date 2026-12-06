@@ -132,11 +132,11 @@ class AgentTurns:
         if turn.final_message:
             self.attempt.transcript.append(f"agent: {turn.final_message}")
 
-    async def step_event(self, turn: ShellTurn, *, counted: bool) -> None:
+    async def step_event(self, turn: ShellTurn, round_no: int, *, counted: bool) -> None:
         await self.attempt.journal.emit(
             EventType.AGENT_STEP,
             {
-                "round": self.attempt.usage.rounds,
+                "round": round_no,
                 "counted": counted,
                 "stop_reason": turn.stop_reason.value,
                 "steps": turn.steps,

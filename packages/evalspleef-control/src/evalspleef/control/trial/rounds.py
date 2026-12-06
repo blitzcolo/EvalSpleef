@@ -36,13 +36,15 @@ class RoundLoop:
         message, kind = first_message, "initial"
         clarifications = crash_retries = 0
         while True:
-            await journal.emit(EventType.ROUND_STARTED, {"round": usage.rounds + 1, "kind": kind})
+            # Every step of this turn, counted or not, belongs to the round announced here.
+            announced = usage.rounds + 1
+            await journal.emit(EventType.ROUND_STARTED, {"round": announced, "kind": kind})
             attempt.transcript.append(f"user: {message}")
             turn, elapsed = await turns.send(message)
             cold_s = await turns.after_turn()
             if turn.stop_reason is StopReason.CRASH:
                 turns.account(turn, elapsed, cold_s, count_round=False)
-                await turns.step_event(turn, counted=False)
+                await turns.step_event(turn, announced, counted=False)
                 if crash_retries >= MAX_CRASH_RETRIES:
                     raise RunnerCrashed("the agent runner crashed again after a retry")
                 crash_retries += 1
@@ -54,14 +56,14 @@ class RoundLoop:
                 continue
             if turn.stop_reason is StopReason.CANCELLED:
                 turns.account(turn, elapsed, cold_s, count_round=False)
-                await turns.step_event(turn, counted=False)
+                await turns.step_event(turn, announced, counted=False)
                 raise RunnerCrashed("the agent runner was cancelled")
             if turn.stop_reason is StopReason.NEED_CLARIFICATION and (
                 clarifications < MAX_CLARIFICATIONS
             ):
                 # A reasonable question is answered from the FAQ; it is no feedback and no round.
                 turns.account(turn, elapsed, cold_s, count_round=False)
-                await turns.step_event(turn, counted=False)
+                await turns.step_event(turn, announced, counted=False)
                 clarifications += 1
                 turns.record_reply(turn)
                 message, kind = attempt.writer.answer(turn.final_message or ""), "clarification"
@@ -72,7 +74,7 @@ class RoundLoop:
             turns.record_reply(turn)
             attempt.stop_reasons.append(turn.stop_reason.value)
             round_no = usage.rounds
-            await turns.step_event(turn, counted=True)
+            await turns.step_event(turn, round_no, counted=True)
             await turns.threshold_events()
             await journal.advance(
                 "stop",

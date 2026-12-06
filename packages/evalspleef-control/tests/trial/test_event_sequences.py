@@ -297,7 +297,7 @@ EXPECTED: dict[str, tuple[tuple[str, str], list[str]]] = {
         [
             *PREFIX,
             "incident.opened kind=agent_hung round=1",
-            "agent.step round=0 stop_reason=crash counted=False",
+            "agent.step round=1 stop_reason=crash counted=False",
             "round.started kind=crash_retry round=1",
             "agent.step round=1 stop_reason=completed counted=True",
             "agent.stopped @stop round=1 stop_reason=completed",
