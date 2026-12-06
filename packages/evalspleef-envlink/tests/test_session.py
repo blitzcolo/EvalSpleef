@@ -108,6 +108,27 @@ async def test_exec_runs_once_across_an_env_restart(harness) -> None:
     assert agent.resumed_log[-1]["reset"] is True
 
 
+async def test_a_restarted_env_behind_the_active_path_is_resumed(harness) -> None:
+    gate = asyncio.Event()
+
+    async def gated(job: Job) -> None:
+        job.out = b"after restart"
+        await gate.wait()
+
+    client, agent = await harness.connected(runner=gated)
+    running = asyncio.create_task(client.exec("r-1", "make"))
+    await agent.watch.until(lambda: agent.exec_starts == ["r-1"])
+    resumes = len(agent.resumed_log)
+    agent.restart_in_place()
+    await harness.relay.announce_env_online(harness.env_id)  # no offline came before it
+    await agent.watch.until(lambda: len(agent.resumed_log) > resumes)
+    gate.set()
+    result = await asyncio.wait_for(running, TIMEOUT)
+    assert result.stdout == b"after restart"
+    assert agent.exec_starts == ["r-1"]
+    assert agent.resumed_log[-1]["reset"] is True
+
+
 async def test_state_rev_regression_voids_the_session(harness) -> None:
     agent = harness.agent(runner=scripted())
     agent.state_rev_delta = 100  # the first attach reports a high state revision

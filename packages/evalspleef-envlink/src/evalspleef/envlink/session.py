@@ -170,7 +170,12 @@ class Session:
             case "subbed" | "online":
                 # Presence comes from the link's live connection; it is how a path is discovered.
                 if current:
-                    self._online.add(self._key(event))
+                    path = self._key(event)
+                    if event.kind == "online" and path == self._active:
+                        # Spec 5.2: the env side registered anew behind the active path, possibly
+                        # a restarted E that knows nothing of it; resume there, senders park.
+                        self._active = None
+                    self._online.add(path)
                     await self._maybe_handshake()
             case "offline":
                 path = self._key(event)

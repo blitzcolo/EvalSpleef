@@ -162,6 +162,15 @@ class FakeEnvAgent:
         if self._ws is not None:
             await self._ws.close(code=1001, message=b"dropped")
 
+    def restart_in_place(self) -> None:
+        """A new agent process behind the same relay connection: the relay replaced the env
+        connection without telling the client it went offline."""
+        self.agent_instance = uuid.uuid4().hex
+        self._sent = 0
+        self._recv = 0
+        self._replay.clear()
+        self._client_ack = 0
+
     async def restart(self) -> None:
         """A new agent process: a new instance id, the same persisted state."""
         self.agent_instance = uuid.uuid4().hex

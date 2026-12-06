@@ -109,6 +109,12 @@ class FakeRelay:
             assert sub.transport is not None
             sub.transport.write(data)
 
+    async def announce_env_online(self, env_id: str) -> None:
+        """Tell env_id's subscribers it registered, as after replacing its connection."""
+        for sub in self.subs.values():
+            if sub.env_id == env_id and not sub.ws.closed:
+                await self._send(sub.ws, {"t": "peer", "env_id": env_id, "online": True})
+
     async def drop_env(self, env_id: str) -> None:
         conn = self.envs.get(env_id)
         if conn is not None:
