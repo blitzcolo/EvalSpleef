@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .caps import ExecutionMode
+from .errors import CapabilityNotSupported
 from .model import WireProtocol
 from .sandbox import Sandbox
 
@@ -81,6 +82,21 @@ class AgentRunner(ABC):
     @abstractmethod
     async def stop(self) -> None:
         """Idempotent; kills the agent's process group."""
+
+    supports_interrupt: bool = False
+    """The runner implements :meth:`interrupt` and :meth:`resume` (PRD B.2 人工中断)."""
+
+    async def interrupt(self) -> None:
+        """Suspend the agent with its session kept; return once it no longer acts.
+
+        The turn in flight stays pending: ``send`` returns only after :meth:`resume`, and the
+        time spent suspended counts neither against ``deadline_s`` nor in ``duration_s``.
+        """
+        raise CapabilityNotSupported("interrupt")
+
+    async def resume(self) -> None:
+        """Let an interrupted agent continue where it was suspended."""
+        raise CapabilityNotSupported("interrupt")
 
     def watch_heartbeat(self, on_beat: Callable[[], None]) -> bool:
         """Call ``on_beat`` on every liveness beat (PRD B.3: every 15 s while a turn runs).

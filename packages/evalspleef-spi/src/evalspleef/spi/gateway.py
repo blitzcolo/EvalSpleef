@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Literal
 
+from .errors import CapabilityNotSupported
 from .model import UpstreamRoute
 
 COST_CAP = "cost_cap"
@@ -109,6 +110,16 @@ class GatewayAdmin(ABC):
         expires_at: str,
     ) -> TrialKey:
         """Bind a short-lived key to one trial and one endpoint, with a hard budget."""
+
+    supports_key_extension: bool = False
+    """The gateway implements :meth:`extend_key`."""
+
+    async def extend_key(self, key_id: str, *, expires_at: str) -> TrialKey:
+        """Move a live key's expiry to ``expires_at`` (never earlier) so it outlasts a pause.
+
+        A revoked or unknown key is refused; the budget and the binding stay as issued.
+        """
+        raise CapabilityNotSupported("key_extension")
 
     @abstractmethod
     async def revoke_key(self, key_id: str) -> None:

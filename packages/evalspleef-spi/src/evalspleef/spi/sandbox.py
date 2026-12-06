@@ -128,6 +128,9 @@ class SandboxCapabilities:
     """``SandboxSpec.writable_paths`` is honoured."""
     read_only_upload: bool = False
     """``Sandbox.upload(..., read_only=True)`` is honoured."""
+    lifetime_extension: bool = False
+    """``Sandbox.extend_lifetime`` moves the carrier's own lifetime limit (its TTL sweep) later,
+    so a sandbox held for a paused trial survives the pause (PRD B.2 人工中断)."""
     verify_root: str = "/verify"
     """Where a verifier sandbox receives and runs hidden tests. A carrier that declares
     ``writable_paths`` gets it declared by the control plane; one that cannot mount arbitrary
@@ -217,6 +220,10 @@ class Sandbox(ABC):
 
     async def expose_port(self, port: int) -> str:
         raise CapabilityNotSupported("port_expose")
+
+    async def extend_lifetime(self, expires_at: float) -> None:
+        """Move this sandbox's lifetime limit to ``expires_at`` (epoch seconds), never earlier."""
+        raise CapabilityNotSupported("lifetime_extension")
 
     async def describe(self) -> dict[str, Any]:
         """Host, effective resources and the template digest actually observed."""
