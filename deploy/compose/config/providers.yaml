@@ -1,0 +1,33 @@
+# providers.yaml for the compose stack: the control container drives the host's Docker
+# daemon through the mounted socket. Mounted at /home/spleef/config (SPLEEF_CONFIG_DIR);
+# put models.yaml and batch.yaml next to it, or point SPLEEF_CONFIG_DIR at a directory of
+# your own that starts from this file.
+model_accounts:
+  openai: # resolved by the gateway from its own OPENAI_API_KEY (deploy/compose/.env)
+    adapter: openai-compatible
+    base_url: "https://api.openai.com/v1"
+    api_key_ref: "env://OPENAI_API_KEY"
+
+sandbox_instances:
+  local-docker:
+    adapter: docker
+    config:
+      runtime: runc
+      # Platform-managed egress for docs_whitelist / package_mirror packs: per trial an
+      # internal network plus a proxy from the egress image the stack builds. The proxy's
+      # upstream is the stack's sandbox network, where the gateway answers as `gateway`.
+      egress:
+        image: evalspleef/egress:latest
+        log_dir: /var/lib/evalspleef/egress
+        upstream_network: "${SPLEEF_SANDBOX_NETWORK}"
+    limits:
+      max_concurrency: 8
+
+routes:
+  - when: {os: linux}
+    prefer: [local-docker]
+  - when: {role: verifier}
+    prefer: [local-docker]
+
+gateway:
+  internal_url: "http://gateway:8390"

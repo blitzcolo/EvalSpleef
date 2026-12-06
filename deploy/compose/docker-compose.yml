@@ -61,6 +61,9 @@ services:
         condition: service_healthy
     networks:
       - internal
+      # Upstream of the per-trial egress proxies the docker adapter creates, so a sandbox
+      # on a proxied network mode reaches the gateway as http://gateway:8390.
+      - sandbox
     ports:
       # Gateway public data port for inference from agents / sandboxes
       - "8390:8390"
@@ -73,12 +76,19 @@ services:
       dockerfile: deploy/docker/control.Dockerfile
     image: evalspleef/control:latest
     restart: unless-stopped
+    # Socket access through the socket's group, never by running as root. Docker Desktop
+    # shows the socket as root:root 0660 (gid 0); on Linux use `stat -c %g /var/run/docker.sock`.
+    group_add:
+      - "${DOCKER_GID:-0}"
     environment:
       # The resident service: store, events and the leader lease all live in Postgres.
       SPLEEF_STORE_URL: ${SPLEEF_STORE_URL:-postgresql://evalspleef:evalspleef_dev_pw@postgres:5432/evalspleef}
       SPLEEF_STATE_DIR: /var/lib/evalspleef
       SPLEEF_GATEWAY_ADMIN_TOKEN: ${SPLEEF_GATEWAY_ADMIN_TOKEN:-dev_admin_token}
       SPLEEF_GATEWAY_ADMIN_URL: http://gateway:8391
+      SPLEEF_GATEWAY_URL: http://gateway:8390
+      # Substituted into config/providers.yaml as the egress proxies' upstream network.
+      SPLEEF_SANDBOX_NETWORK: ${SPLEEF_SANDBOX_NETWORK:-evalspleef-sandbox}
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-grpc}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     depends_on:
@@ -89,8 +99,15 @@ services:
     volumes:
       - logs_data:/var/log/evalspleef
       - control_state:/var/lib/evalspleef
-      # models.yaml / providers.yaml; without providers.yaml the reap and endpoint duties are off.
-      - ${SPLEEF_CONFIG_DIR:-../../config}:/home/spleef/config:ro
+      # models.yaml / providers.yaml / batch.yaml at the CLI's default paths (the working
+      # directory is /home/spleef); without providers.yaml the reap and endpoint duties are off.
+      - ${SPLEEF_CONFIG_DIR:-./config}:/home/spleef/config:ro
+      # Task packs and the template registry at the CLI's defaults (tasks/, templates/).
+      # Sandboxes never bind-mount these: the adapter uploads workspaces as tar archives.
+      - ../../tasks:/home/spleef/tasks:ro
+      - ../../templates:/home/spleef/templates:ro
+      # Access to this socket is root on the host; see deploy/README.md.
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
     networks:
       - internal
     stop_grace_period: 30s
@@ -156,6 +173,11 @@ services:
 
 networks:
   internal:
+    driver: bridge
+  sandbox:
+    # A fixed name: the control container hands it to the Docker daemon as the egress
+    # proxies' upstream network, outside compose's project-prefixed naming.
+    name: ${SPLEEF_SANDBOX_NETWORK:-evalspleef-sandbox}
     driver: bridge
 
 volumes:

@@ -8,12 +8,13 @@ This directory contains container build files, single-machine docker compose orc
 deploy/
 ├── docker/
 │   ├── gateway.Dockerfile      # Multi-stage image for spleef-gateway (evalspleef-gateway)
-│   ├── control.Dockerfile      # Multi-stage image for spleef CLI & control plane (evalspleef-control)
+│   ├── control.Dockerfile      # spleef CLI & control plane plus runners, docker sandbox adapter, OpenAI-compatible adapter
 │   ├── egress.Dockerfile       # Multi-stage image for spleef-egress forward proxy (evalspleef-egress)
 │   └── hostd.Dockerfile        # Multi-stage image for spleef-hostd daemon & gateway (evalspleef-hostd)
 ├── compose/
 │   ├── docker-compose.yml      # Single-machine stack (PostgreSQL 16, MinIO, Gateway, Control, Egress, OTel)
 │   ├── .env.example            # Environment variable template with secret placeholders
+│   ├── config/providers.yaml   # Stack providers.yaml: local-docker via the socket, managed egress, gateway
 │   ├── egress-policy.yaml      # Egress proxy policy rules
 │   └── otel-collector.yaml     # OpenTelemetry collector configuration
 ├── helm/
@@ -63,7 +64,48 @@ Start the services in detached mode:
 docker compose -f deploy/compose/docker-compose.yml up -d
 ```
 
-### 3. Service Endpoints
+MinIO is not needed for a batch; start a subset by name (`up -d postgres gateway control egress otel-collector`) when its image is unavailable.
+
+### 3. Run a batch through the stack
+
+The `control` container drives the host's Docker daemon through the mounted socket, so `spleef` inside it creates sandboxes exactly as on the host. Its working directory `/home/spleef` lines up with the CLI defaults:
+
+| In the container | From | Mode |
+| --- | --- | --- |
+| `config/` (`providers.yaml`, `models.yaml`, `batch.yaml`) | `SPLEEF_CONFIG_DIR`, default `deploy/compose/config` | read-only |
+| `tasks/` | `tasks/` | read-only |
+| `templates/` (`registry.json`) | `templates/` | read-only |
+| `/var/lib/evalspleef` (freeze records, egress audit logs) | volume `control_state` | read-write |
+| `/var/run/docker.sock` | `DOCKER_SOCKET` | socket |
+
+No host path has to be valid inside a sandbox: the docker adapter uploads workspaces and hidden tests as tar archives through the API and never bind-mounts. Store and events live in Postgres (`SPLEEF_STORE_URL`), and `SPLEEF_GATEWAY_URL` points the runners and probes at `http://gateway:8390`.
+
+1. Build the task templates on the host first (`spleef templates build`, see `docs/guides/running.md`); the image only runs them.
+2. Put `models.yaml` and `batch.yaml` next to a copy of `deploy/compose/config/providers.yaml` with your model accounts, and set `SPLEEF_CONFIG_DIR` to that directory. Upstream API keys referenced as `env://NAME` are resolved by the gateway, so pass them to the `gateway` service (`.env` or an override file), never into the config.
+3. Run the commands in the running service:
+
+```bash
+cd deploy/compose
+docker compose exec control spleef config validate
+docker compose exec control spleef models register
+docker compose exec control spleef models probe
+docker compose exec control spleef batch plan
+docker compose exec control spleef batch freeze
+docker compose exec control spleef batch run
+docker compose exec control spleef batch report --json
+```
+
+The resident service (`service serve`, the container's default command) reaps orphaned sandboxes of every known batch through the same socket and records each as a `sandbox.orphan.reaped` event plus an `orphan_sandbox` alert (`docker compose exec control spleef service alerts`).
+
+#### Docker socket access is root on the host
+
+Whoever can talk to the Docker socket can start a privileged container with the host's root filesystem mounted, so access to it is equivalent to root on the host (on Docker Desktop, root in its VM plus the shared host paths). The stack grants it to `control` only: the image still runs as uid 10001, and `group_add` adds the socket's group instead of running as root. Set `DOCKER_GID` to the group that owns the socket as containers see it: `0` on Docker Desktop (the socket shows as `root:root 0660`), `stat -c %g /var/run/docker.sock` on Linux. Treat the `control` container, its image and everyone with `docker compose exec` rights as host administrators. Sandboxes themselves never receive the socket (no binds, `cap_drop ALL`, read-only rootfs).
+
+#### Sandbox networking
+
+Packs with `network: off` (most of them) get the Docker `none` network. For `docs_whitelist` packs the adapter's platform-managed egress creates, per trial, an internal network and a proxy from `evalspleef/egress:latest`; the proxy's upstream is the fixed-name network `SPLEEF_SANDBOX_NETWORK` (default `evalspleef-sandbox`), which the gateway joins, so a sandbox reaches `http://gateway:8390` only through its proxy and only for allowlisted hosts. The name is fixed because the control container hands it to the daemon outside compose's project prefix, which also means one stack per Docker host. `package_mirror` needs `egress.mirrors` in `providers.yaml`.
+
+### 4. Service Endpoints
 
 - **Gateway Public Data Port**: `http://localhost:8390` (accessible to agents and sandboxes for inference via trial keys).
 - **Gateway Admin Port**: `http://127.0.0.1:8391` (loopback only; bearer authenticated via `SPLEEF_GATEWAY_ADMIN_TOKEN`).
@@ -120,7 +162,14 @@ helm install evalspleef deploy/helm/evalspleef/ -f custom-values.yaml
 
 ## Verification Summary
 
-### Verified Here
+### Batch through the stack (2026-12-06, Docker Desktop 29.9.3 on macOS arm64)
+- `docker compose up -d --wait postgres gateway control egress otel-collector`: every service healthy; `service serve` took the leader lease on Postgres.
+- Inside `control` against the repository's scripted fake OpenAI-compatible server (host, reached through `host.docker.internal`): `config validate`, `models register` (3 endpoints), `models probe` (14/14 each), `batch plan`, `batch freeze`, `batch run` for one trial of `logic-001`. The agent and verifier sandboxes were created and destroyed through the socket (Docker's own event log, label `spleef.provider=local-docker`); the trial was graded `P` (`G-F0-PERFECT`), the report printed, and the trial, grade, sandbox lease and event rows (`sandbox.provisioned` x2, `grade.computed`, `batch.transitioned` x4, ...) are in Postgres.
+- The resident service reaped a planted orphan with an expired TTL right after a restart: `sandbox.orphan.reaped` event and `orphan_sandbox` alert.
+- From the control container, a `docs_whitelist` sandbox reached `http://gateway:8390/healthz` through its managed proxy (200), could not resolve the gateway without the proxy, and got 403 for a host outside the allowlist; the audit logs landed in `control_state` and the scope's proxy and network were removed.
+- `docker compose down -v` left no container, network or volume of the stack.
+
+### Verified Earlier
 1. **Docker Compose Validation**:
    - `docker compose -f deploy/compose/docker-compose.yml config` passed with exit code 0.
 2. **Dockerfile Image Build**:
@@ -134,4 +183,6 @@ helm install evalspleef deploy/helm/evalspleef/ -f custom-values.yaml
 ### Not Verified on a Real Host
 - Helm CLI (`helm lint` / `helm template`) was not installed on the workstation environment; Helm template rendering and Kubernetes resource syntax were validated through an automated Python parsing script.
 - The full multi-container stack was not run with live external endpoints (Novita/OpenAI/Anthropic) as this is a build and manifest configuration task.
-- `control.Dockerfile`, `egress.Dockerfile`, and `hostd.Dockerfile` were written using the identical multi-stage uv pattern as `gateway.Dockerfile` but were not separately built into image caches to preserve build resources.
+- `hostd.Dockerfile` was not built. `gateway.Dockerfile` needs `uv.lock` regenerated after PyYAML was declared as a gateway dependency; until then the built gateway image fails to import `yaml`.
+- The pinned `minio/minio` image can no longer be pulled from Docker Hub.
+- `DOCKER_GID` on a Linux host (only Docker Desktop was exercised).
