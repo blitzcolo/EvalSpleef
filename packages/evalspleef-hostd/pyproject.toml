@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalspleef-hostd"
-version = "0.1.0"
+version = "0.2.0"
 description = "Host agent (hostd) and RemoteProvider: local providers exposed to the control plane over mTLS gRPC."
 requires-python = ">=3.12"
 dependencies = [

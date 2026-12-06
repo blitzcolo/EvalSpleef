@@ -70,7 +70,7 @@ from .wire import CHANNEL_OPTIONS, SERVER_OPTIONS
 
 logger = logging.getLogger(__name__)
 
-HOSTD_VERSION = "0.1.0"
+HOSTD_VERSION = "0.2.0"
 TTL_GUARD_INTERVAL_S = 5.0
 
 

@@ -723,7 +723,7 @@ wheels = [
 
 [[package]]
 name = "evalspleef-conformance"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-conformance" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -742,7 +742,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-control"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-control" }
 dependencies = [
     { name = "evalspleef-core" },
@@ -775,12 +775,12 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-core"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-core" }
 
 [[package]]
 name = "evalspleef-egress"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-egress" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -795,7 +795,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-envlink"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-envlink" }
 dependencies = [
     { name = "aiohttp" },
@@ -812,7 +812,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-gateway"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-gateway" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -839,7 +839,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-harbor-bridge"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-harbor-bridge" }
 dependencies = [
     { name = "evalspleef-core" },
@@ -854,7 +854,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-hostd"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-hostd" }
 dependencies = [
     { name = "cryptography" },
@@ -886,7 +886,7 @@ provides-extras = ["conformance"]
 
 [[package]]
 name = "evalspleef-model-beam"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-model-beam" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -910,7 +910,7 @@ provides-extras = ["conformance"]
 
 [[package]]
 name = "evalspleef-model-novita"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-model-novita" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -936,7 +936,7 @@ provides-extras = ["conformance"]
 
 [[package]]
 name = "evalspleef-model-openai-compat"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-model-openai-compat" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -951,7 +951,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-model-vpc-vllm"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-model-vpc-vllm" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -975,7 +975,7 @@ provides-extras = ["k8s"]
 
 [[package]]
 name = "evalspleef-runners"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-runners" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -994,7 +994,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-sbx-apple-container"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-apple-container" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -1005,7 +1005,7 @@ requires-dist = [{ name = "evalspleef-spi", editable = "packages/evalspleef-spi"
 
 [[package]]
 name = "evalspleef-sbx-device-pool"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-device-pool" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -1020,7 +1020,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-sbx-docker"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-docker" }
 dependencies = [
     { name = "aiodocker" },
@@ -1035,7 +1035,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-sbx-e2b-family"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-e2b-family" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -1057,7 +1057,7 @@ provides-extras = ["selfhost"]
 
 [[package]]
 name = "evalspleef-sbx-hyperv"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-hyperv" }
 dependencies = [
     { name = "asyncssh" },
@@ -1072,7 +1072,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-sbx-k8s-agent-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-k8s-agent-sandbox" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -1092,7 +1092,7 @@ provides-extras = ["k8s"]
 
 [[package]]
 name = "evalspleef-sbx-libvirt"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-libvirt" }
 dependencies = [
     { name = "asyncssh" },
@@ -1107,7 +1107,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-sbx-tart"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-tart" }
 dependencies = [
     { name = "asyncssh" },
@@ -1122,7 +1122,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-sbx-windows-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/adapters/evalspleef-sbx-windows-sandbox" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -1133,12 +1133,12 @@ requires-dist = [{ name = "evalspleef-spi", editable = "packages/evalspleef-spi"
 
 [[package]]
 name = "evalspleef-spi"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-spi" }
 
 [[package]]
 name = "evalspleef-telemetry"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-telemetry" }
 dependencies = [
     { name = "opentelemetry-api" },
@@ -1159,7 +1159,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-testing"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/evalspleef-testing" }
 dependencies = [
     { name = "evalspleef-spi" },
@@ -1178,7 +1178,7 @@ requires-dist = [
 
 [[package]]
 name = "evalspleef-workspace"
-version = "0.1.0"
+version = "0.2.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]

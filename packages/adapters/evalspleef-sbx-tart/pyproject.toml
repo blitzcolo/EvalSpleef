@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalspleef-sbx-tart"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sandbox provider: Tart macOS/Linux VMs on Apple Silicon hosts."
 requires-python = ">=3.12"
 dependencies = ["evalspleef-spi", "asyncssh>=2.17"]

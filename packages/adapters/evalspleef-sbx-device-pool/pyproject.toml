@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalspleef-sbx-device-pool"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sandbox providers: HarmonyOS device pool and bare-metal performance host."
 requires-python = ">=3.12"
 dependencies = ["evalspleef-spi", "pyyaml>=6"]

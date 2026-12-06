@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalspleef-model-beam"
-version = "0.1.0"
+version = "0.2.0"
 description = "Model provider beam-pod (api): an OpenAI-compatible engine deployed as a Beam Pod."
 requires-python = ">=3.12"
 # The Beam SDK (beam-client) is not a dependency: it needs protobuf<7 while hostd needs >=7,

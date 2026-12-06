@@ -34,7 +34,7 @@ from evalspleef.spi.secrets import SecretResolver
 from .store import KeyStore, UsageStore
 from .store import StoredKey as StoredKey
 
-GATEWAY_VERSION = "0.1.0"
+GATEWAY_VERSION = "0.2.0"
 RATE_WINDOW_S = 60.0
 """Window of the per-route rpm/tpm limits."""
 

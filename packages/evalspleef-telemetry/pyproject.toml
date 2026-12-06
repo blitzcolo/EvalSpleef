@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalspleef-telemetry"
-version = "0.1.0"
+version = "0.2.0"
 description = "Shared OpenTelemetry setup for every spleef process: OTLP/HTTP and OTLP/gRPC exporter selection through the standard environment variables."
 requires-python = ">=3.12"
 dependencies = [

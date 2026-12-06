@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "evalspleef-sbx-docker"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sandbox provider: Docker/Podman (runc, runsc)."
 requires-python = ">=3.12"
 dependencies = ["evalspleef-spi", "aiodocker>=0.24"]
