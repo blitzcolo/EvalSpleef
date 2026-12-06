@@ -8,7 +8,8 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from evalspleef.control.cli.app import _pending_cells_error, app
+from evalspleef.control.cli.app import app
+from evalspleef.control.cli.batch import _pending_cells_error
 from evalspleef.core.report import BatchReport, TrialResult
 
 BATCH = "2026-11-b1"

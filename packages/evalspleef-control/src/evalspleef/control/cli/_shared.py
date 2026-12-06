@@ -1,8 +1,8 @@
 """Shared plumbing of the spleef CLI commands: settings builders, output helpers, exit mapping.
 
-Split out of :mod:`evalspleef.control.cli.app` so command modules (``judges``,
-``batch_checks``) can use the same store/config loading and table/JSON output
-without importing the (circular) app module.
+Every command module (``config``, ``models``, ``batch``, ``judges``, ...) takes its common
+options, settings builders and table/JSON output from here; none of them imports the root
+app module.
 """
 
 from __future__ import annotations
@@ -19,21 +19,38 @@ from evalspleef.control.config import ConfigError
 from evalspleef.core.batch import BatchGuardFailed
 from evalspleef.spi.errors import SpleefError
 
-from .context import Settings
+from .context import AppContext, Settings, ensure_resolved
 from .errors import EXIT_DOMAIN, EXIT_USAGE, CliError
 
 __all__ = [
+    "BATCH_OPT",
     "EVENTS_OPT",
     "INCLUDE_OPT",
     "JSON_OPT",
+    "MODELS_OPT",
+    "PROVIDERS_OPT",
     "STATE_OPT",
     "STORE_OPT",
     "TASKS_OPT",
+    "TEMPLATES_OPT",
+    "check_account_urls",
+    "cli_settings",
     "emit_json",
     "emit_table",
     "run_coro",
     "store_settings",
 ]
+
+MODELS_OPT = typer.Option(Path("config/models.yaml"), "--models", help="models.yaml path")
+PROVIDERS_OPT = typer.Option(
+    Path("config/providers.yaml"), "--providers", help="providers.yaml path"
+)
+BATCH_OPT = typer.Option(Path("config/batch.yaml"), "--batch", help="batch.yaml path")
+TEMPLATES_OPT = typer.Option(
+    None,
+    "--templates-registry",
+    help="template registry JSON (default: <tasks-dir>/../templates/registry.json)",
+)
 
 EVENTS_OPT = typer.Option(None, "--events-url", envvar="SPLEEF_EVENTS_URL", help="event store URL")
 STORE_OPT = typer.Option(None, "--store-url", envvar="SPLEEF_STORE_URL", help="result store URL")
@@ -43,6 +60,39 @@ STATE_OPT = typer.Option(
 TASKS_OPT = typer.Option(Path("tasks"), "--tasks-dir", help="task packs root directory")
 JSON_OPT = typer.Option(False, "--json", help="print machine-readable JSON")
 INCLUDE_OPT = typer.Option([], "--include", help="glob, default: every pack")
+
+
+def cli_settings(
+    models: Path,
+    providers: Path | None,
+    batch: Path | None,
+    tasks_dir: Path,
+    templates_registry: Path | None,
+    store_url: str | None,
+    events_url: str | None,
+    state_dir: Path | None,
+) -> Settings:
+    return Settings.from_options(
+        models=models,
+        providers=providers,
+        batch=batch,
+        tasks_dir=tasks_dir,
+        templates_registry=templates_registry,
+        store_url=store_url,
+        events_url=events_url,
+        state_dir=state_dir,
+    )
+
+
+def check_account_urls(ctx: AppContext) -> None:
+    """Model accounts must not carry unresolved environment placeholders."""
+    config = ctx.providers_config()
+    for name, account in sorted(config.model_accounts.items()):
+        ensure_resolved(account.base_url, f"model account {name!r} base_url")
+        ensure_resolved(
+            config.gateway.internal_url if config.gateway else None,
+            "providers.yaml gateway.internal_url",
+        )
 
 
 def store_settings(
