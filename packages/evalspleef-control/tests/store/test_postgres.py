@@ -9,11 +9,15 @@ message naming Docker.
 
 from __future__ import annotations
 
+import dataclasses
+import json
+import shutil
 import socket
 import subprocess
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -31,8 +35,10 @@ from evalspleef.control.store import (
     connect,
     migrate,
 )
+from evalspleef.control.store import migrations as migrations_module
 from evalspleef.control.store.batches import BatchStateRepository, BatchStateRow
 from evalspleef.control.store.db import PostgresDatabase
+from evalspleef.control.store.repos import RoundRepository
 from evalspleef.testing.clock import FakeClock
 
 POSTGRES_IMAGE = "postgres:16"
@@ -280,6 +286,91 @@ async def test_the_control_lease_admits_one_holder_on_postgres(
         assert not await first.claim()
     finally:
         await other.close()
+
+
+EARLIER_BUILD_HEAD = "0002_endpoint_benchmark.sql"
+"""The last migration of a build before trial projections were batch-scoped."""
+
+
+@pytest_asyncio.fixture
+async def earlier_db(
+    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[PostgresDatabase]:
+    """A fresh database migrated only up to ``EARLIER_BUILD_HEAD``, as that build left it."""
+    name = f"spleef_upgrade_{uuid.uuid4().hex[:8]}"
+    with psycopg.Connection.connect(postgres_url, autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    earlier = tmp_path / "migrations"
+    earlier.mkdir()
+    for script in sorted(migrations_module.MIGRATIONS_DIR.glob("*.sql")):
+        if script.name <= EARLIER_BUILD_HEAD:
+            shutil.copy(script, earlier / script.name)
+    database = await connect(f"{postgres_url.rsplit('/', 1)[0]}/{name}")
+    assert isinstance(database, PostgresDatabase)
+    with monkeypatch.context() as patch:
+        patch.setattr(migrations_module, "MIGRATIONS_DIR", earlier)
+        assert (await migrate(database))[-1] == EARLIER_BUILD_HEAD
+    yield database
+    await database.close()
+
+
+async def test_migrating_a_populated_earlier_database_keeps_its_data(
+    earlier_db: PostgresDatabase,
+) -> None:
+    """Rows an earlier build wrote survive the upgrade to head and read back through the app."""
+    db = earlier_db
+    await ModelSpecRepository(db).insert(_spec_row())
+    trials = [
+        ("web-001.m.s.e1.t01", "scored", "valid"),
+        ("web-001.m.s.e1.t02", "running", "pending"),
+    ]
+    for trial_id, state, validity in trials:
+        await db.execute(
+            "INSERT INTO trial (trial_id, batch_id, cell, task_id, model, shell, state, validity,"
+            " epoch, idx, extensions, created_at, updated_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (trial_id, "2026-10-b1", "web-001|m|s", "web-001", "m", "s", state, validity,
+             1, 0, json.dumps({"endpoint_id": "ep_m_1"}), NOW, NOW),
+        )  # fmt: skip
+    for version, tier in ((1, "B"), (2, "A")):
+        await db.execute(
+            "INSERT INTO grade (trial_id, version, tier, status, decided_by, rule_id, payload,"
+            " created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            ("web-001.m.s.e1.t01", version, tier, "final", "auto", "G-04",
+             json.dumps({"tier": tier}), NOW),
+        )  # fmt: skip
+    await db.execute(
+        "INSERT INTO round (trial_id, round_no, started_at, stopped_at, agent_steps, payload)"
+        " VALUES (%s, %s, %s, %s, %s, %s)",
+        ("web-001.m.s.e1.t01", 1, NOW, NOW, 7, json.dumps({"stop_reason": "completed"})),
+    )
+
+    assert await migrate(db) == ["0003_batch_scoped_trial_keys.sql", "0004_resident_service.sql"]
+
+    scored = await TrialRepository(db).get("2026-10-b1", "web-001.m.s.e1.t01")
+    assert scored is not None
+    assert (scored.state, scored.validity, scored.cell) == ("scored", "valid", "web-001|m|s")
+    assert scored.extensions == {"endpoint_id": "ep_m_1"}
+    listed = await TrialRepository(db).list_by_batch("2026-10-b1")
+    assert [(row.trial_id, row.state) for row in listed] == [
+        ("web-001.m.s.e1.t01", "scored"),
+        ("web-001.m.s.e1.t02", "running"),
+    ]
+    grades = await GradeRepository(db).list_by_trial("2026-10-b1", "web-001.m.s.e1.t01")
+    assert [(g.version, g.tier, g.batch_id, g.payload) for g in grades] == [
+        (1, "B", "2026-10-b1", {"tier": "B"}),
+        (2, "A", "2026-10-b1", {"tier": "A"}),
+    ]
+    rounds = await RoundRepository(db).list_by_trial("2026-10-b1", "web-001.m.s.e1.t01")
+    assert [(r.round_no, r.agent_steps, r.payload) for r in rounds] == [
+        (1, 7, {"stop_reason": "completed"})
+    ]
+    spec = await ModelSpecRepository(db).get("qwen3-32b", 1)
+    assert spec is not None and spec.roles == ("target",)
+    # The upgraded schema accepts what the current build writes: a rerun of the same trial id.
+    await TrialRepository(db).upsert(dataclasses.replace(scored, batch_id="2026-10-b2"))
+    assert len(await TrialRepository(db).list_by_batch("2026-10-b2")) == 1
+    await BatchStateRepository(db).upsert(BatchStateRow("2026-10-b2", "running", (), 1, NOW))
 
 
 async def test_batch_state_upsert_on_postgres(db: PostgresDatabase) -> None:
