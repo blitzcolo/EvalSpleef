@@ -11,8 +11,10 @@ import contextlib
 import platform
 import subprocess
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
+from evalspleef_sbx_docker import provider as provider_module
 from evalspleef_sbx_docker.provider import DockerProvider
 
 from evalspleef.spi.environment import MachineFacts, normalise_arch, os_family
@@ -47,6 +49,22 @@ async def test_a_local_engine_reports_host_runtime_and_guest(provider: DockerPro
     assert report.host.arch == normalise_arch(platform.machine())
     assert report.host.memory_bytes is not None and report.host.memory_bytes > 0
     assert report.extra["oci_runtime"] == "runc"
+
+
+async def test_a_socket_seen_from_inside_a_container_is_not_this_machine(
+    provider: DockerProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / ".dockerenv"
+    marker.touch()
+    monkeypatch.setattr(provider_module, "_CONTAINER_MARKERS", (str(marker),))
+
+    report = await provider.environment()
+
+    # The compose control service reaches the host engine through a mounted socket:
+    # this process's machine is the control container, so the host stays unreported.
+    assert report.extra["engine_endpoint"] == "mounted"
+    assert report.host == MachineFacts()
+    assert report.guest.kernel == _docker("info", "{{.KernelVersion}}")
 
 
 async def test_identical_engines_report_identical_environments(provider: DockerProvider) -> None:

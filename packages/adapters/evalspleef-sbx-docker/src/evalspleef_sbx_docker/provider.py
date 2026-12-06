@@ -71,6 +71,15 @@ _LABEL_KEY_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 _ZERO_DIGEST = "sha256:" + "0" * 64
 #: Engine endpoints on this machine; any other scheme (tcp, ssh, http) may be remote.
 _LOCAL_ENGINE_SCHEMES = ("unix://", "npipe://")
+#: Files container engines create in every container (Docker, then Podman): a local socket
+#: seen from inside one is the host engine mounted in, not an engine on this machine.
+_CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
+
+
+def _in_container() -> bool:
+    return any(Path(marker).exists() for marker in _CONTAINER_MARKERS)
+
+
 _ENGINE_CALL_TIMEOUT_S = 30.0
 
 _ARCH_ALIASES = {
@@ -274,9 +283,10 @@ class DockerProvider(SandboxProvider):
 
         The guest is the machine containers run on as the daemon reports it (the Docker
         Desktop VM on macOS, the host itself on Linux). Host facts come from this process
-        only when the engine listens on a local socket: a remote engine's host is not
-        this machine, so it stays unreported. Only stable daemon facts are kept (no
-        container counts, clock or memory in use).
+        only when the engine listens on a local socket and this process does not run in a
+        container: a remote engine's host, like that of a socket mounted into a container
+        (the compose control service), is not this machine, so it stays unreported. Only
+        stable daemon facts are kept (no container counts, clock or memory in use).
         """
         client = self.client()
         try:
@@ -284,10 +294,14 @@ class DockerProvider(SandboxProvider):
             info = await asyncio.wait_for(client.system.info(), _ENGINE_CALL_TIMEOUT_S)
         except Exception as exc:
             raise SpleefError(f"docker engine facts unavailable: {exc}") from exc
-        local = str(client.docker_host).startswith(_LOCAL_ENGINE_SCHEMES)
+        endpoint = "remote"
+        if str(client.docker_host).startswith(_LOCAL_ENGINE_SCHEMES):
+            mounted = await asyncio.to_thread(_in_container)
+            endpoint = "mounted" if mounted else "local"
+        local = endpoint == "local"
         host = await asyncio.to_thread(local_host_facts) if local else MachineFacts()
         extra = {
-            "engine_endpoint": "local" if local else "remote",
+            "engine_endpoint": endpoint,
             "oci_runtime": self._runtime,
         }
         platform_name = (version.get("Platform") or {}).get("Name")
