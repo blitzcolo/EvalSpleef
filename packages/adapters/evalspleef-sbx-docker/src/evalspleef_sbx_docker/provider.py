@@ -239,6 +239,7 @@ class DockerProvider(SandboxProvider):
             reset_cost_s=1.0,
             writable_paths=True,
             read_only_upload=True,
+            lifetime_extension=True,
         )
 
     def isolation_profile(self) -> IsolationProfile:
@@ -433,9 +434,10 @@ class DockerProvider(SandboxProvider):
         now = time.time()
         reaped = 0
         for entry in await self.list(labels):
-            entry_labels = entry["labels"]
+            if _extended_until(entry) > now:
+                continue  # held on purpose past its first lifetime (a paused trial)
             created = float(entry.get("created_at") or 0)
-            expires_at = float(entry_labels.get("spleef.expires_at") or 0)
+            expires_at = _expires_at(entry)
             past_age = created > 0 and (now - created) >= older_than_s
             past_ttl = expires_at > 0 and expires_at <= now
             if not (past_age or past_ttl):
@@ -450,6 +452,26 @@ class DockerProvider(SandboxProvider):
         if self._egress is not None:
             await self._egress.remove_unused_scopes()
         return reaped
+
+    async def extend_lifetime(self, sandbox: DockerSandbox, expires_at: float) -> None:
+        """Record a later expiry in the container's name; labels cannot change after create.
+
+        Every sweep and reap reads the later of the ``spleef.expires_at`` label and the
+        ``.expires-<epoch>`` name suffix, in whichever process runs it.
+        """
+        container = self.client().containers.container(sandbox.id)
+        try:
+            details = await container.show()
+            current = _expires_at(
+                {
+                    "labels": dict((details.get("Config") or {}).get("Labels") or {}),
+                    "names": [details.get("Name") or ""],
+                }
+            )
+            if expires_at > current:
+                await container.rename(f"spleef-{sandbox.id[:12]}.expires-{int(expires_at)}")
+        except Exception as exc:
+            raise self.map_error(exc, sandbox.id) from exc
 
     async def release_sandbox(self, sandbox: DockerSandbox) -> None:
         """Idempotent destroy: ``remove -f``, a missing container counts as success."""
@@ -688,7 +710,7 @@ class DockerProvider(SandboxProvider):
             summary = self._summarise(entry)
             if only is not None and summary["id"] not in only:
                 continue
-            expires_at = float(summary["labels"].get("spleef.expires_at") or 0)
+            expires_at = _expires_at(summary)
             if expires_at and expires_at <= now:
                 try:
                     await self.client().containers.container(summary["id"]).delete(force=True)
@@ -696,6 +718,25 @@ class DockerProvider(SandboxProvider):
                     continue
         if self._egress is not None:
             await self._egress.remove_unused_scopes()
+
+
+_EXTENDED_NAME = re.compile(r"\.expires-(\d+)$")
+
+
+def _extended_until(summary: Mapping[str, Any]) -> float:
+    """The expiry an extension recorded in the container's name; 0 without one."""
+    extended = [
+        float(match.group(1))
+        for name in summary.get("names") or ()
+        if (match := _EXTENDED_NAME.search(str(name)))
+    ]
+    return max(extended, default=0.0)
+
+
+def _expires_at(summary: Mapping[str, Any]) -> float:
+    """The container's expiry: the later of its creation label and an extension in its name."""
+    label = float(summary["labels"].get("spleef.expires_at") or 0)
+    return max(label, _extended_until(summary))
 
 
 async def _close_when_cancelled(client: Any) -> None:

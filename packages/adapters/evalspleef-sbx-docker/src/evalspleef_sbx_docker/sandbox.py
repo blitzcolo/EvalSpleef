@@ -359,6 +359,9 @@ class DockerSandbox(Sandbox):
 
     # -- lifecycle --------------------------------------------------------------
 
+    async def extend_lifetime(self, expires_at: float) -> None:
+        await self._provider.extend_lifetime(self, expires_at)
+
     async def destroy(self) -> None:
         if self._destroyed:
             return
