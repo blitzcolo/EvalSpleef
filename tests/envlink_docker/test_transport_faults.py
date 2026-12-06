@@ -1,6 +1,6 @@
-"""Network faults the session must ride through: relay death, blackholes, loss and delay.
+"""Network faults the session must ride through: relay death, blackholes, loss, delay, partition.
 
-Cases 1, 3 and 4 of the envlink P1 fault matrix (break-nat_v4.md). Every resumable case checks
+Cases 1, 3, 4 and 14 of the envlink P1 fault matrix (break-nat_v4.md). Every resumable case checks
 the output hash and that each command ran exactly once (a counter file the command appends to).
 See conftest for how to run.
 """
@@ -61,11 +61,15 @@ async def test_relay_killed_mid_transfer_with_a_job_running(
     assert client.disconnects, "the client never saw the path go down"
 
 
-@pytest.mark.parametrize("seconds", [10, 60])
+@pytest.mark.parametrize("seconds", [10, 60, 300])
 async def test_blackhole_then_resume(
     lane: Any, make_env: Any, open_client: Any, seconds: int
 ) -> None:
-    """Case 3: env-to-relay packets are dropped (no RST) for a while; the exec completes once."""
+    """Case 3: env-to-relay packets are dropped (no RST) for a while; the exec completes once.
+
+    The 300 s run stays inside the SDK's default 600 s grace. env-agent's dial attempts grow to
+    120 s each, so the path may need one more attempt after the DROP ends.
+    """
     box = make_env()
     client = await open_client(box, f"s-c3-{seconds}")
     rid = f"c3-{seconds}"
@@ -80,11 +84,42 @@ async def test_blackhole_then_resume(
     finally:
         await lane.off(box.sh, f"iptables -D {rule}")
 
-    outcome = await asyncio.wait_for(job, 180)
+    outcome = await asyncio.wait_for(job, 180 + seconds)
     assert (outcome.exit_code, outcome.stdout) == (0, _lines(2000))
     assert await lane.off(box.count, rid) == 1
     if seconds >= 60:
         assert client.disconnects, "a 60 s blackhole must have taken the path down"
+
+
+async def test_full_partition_then_resume(
+    lane: Any, relay: Any, make_env: Any, open_client: Any
+) -> None:
+    """Case 14: env-agent and client lose the relay at the same instant, then both come back.
+
+    One DROP rule in the relay's own network namespace cuts both peers at once, without RST
+    and without touching the relay process. 60 s is past every liveness verdict on both hops.
+    """
+    box = make_env()
+    client = await open_client(box, "s-c14")
+    job = asyncio.create_task(client.exec("c14", lane.counted("c14", "sleep 3; seq 1 2000")))
+    await lane.off(box.wait, "[ -s /work/c14.count ]", 30, "job start")
+    hop = f"ss -Htn state established dst {await lane.off(box.relay_ip)} dport = :{relay.port}"
+    before = await lane.off(box.sh, hop)
+    assert before.strip(), "env-agent has no connection to the relay"
+
+    await lane.off(relay.partition, True)
+    try:
+        await asyncio.sleep(60)  # the fault's duration is what is under test
+        assert not job.done(), "exec finished through a full partition"
+    finally:
+        await lane.off(relay.partition, False)
+
+    outcome = await asyncio.wait_for(job, 300)
+    assert (outcome.exit_code, outcome.stdout) == (0, _lines(2000))
+    assert await lane.off(box.count, "c14") == 1
+    assert client.disconnects, "the client never saw the partition"
+    after = await lane.off(box.sh, hop)
+    assert after.strip() and after != before, "env-agent kept its old hop through the partition"
 
 
 LOSSY_SIZE = 256 << 10

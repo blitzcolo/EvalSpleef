@@ -113,6 +113,22 @@ class Relay:
     def kill(self) -> None:
         docker("rm", "-f", self.name)
 
+    def partition(self, cut: bool) -> None:
+        """Drop every packet to and from the relay port inside the relay's network namespace.
+
+        Both peers lose the relay at the same instant, with no RST. A throwaway container with
+        ``NET_ADMIN`` joins the namespace to edit its rules; the relay image has no iptables.
+        """
+        op = "-A" if cut else "-D"
+        script = (
+            f"iptables {op} INPUT -p tcp --dport 8443 -j DROP && "
+            f"iptables {op} OUTPUT -p tcp --sport 8443 -j DROP"
+        )
+        docker(
+            "run", "--rm", "--label", LABEL, "--net", f"container:{self.name}",
+            "--cap-add", "NET_ADMIN", ENV_IMAGE, "sh", "-c", script,
+        )  # fmt: skip
+
     def running(self) -> bool:
         out = docker("ps", "-q", "--filter", f"name=^{self.name}$", check=False)
         return bool(out.strip())
