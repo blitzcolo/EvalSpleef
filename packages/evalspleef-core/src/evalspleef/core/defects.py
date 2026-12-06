@@ -20,7 +20,7 @@ progress（defect.schema.json observation_item.progress）：none/partial/fixed�
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .models import (
@@ -179,6 +179,31 @@ class DefectTracker:
         self._defects: dict[str, Defect] = {}
         self._regressed: set[str] = set()
         self._last_round = 0
+
+    @classmethod
+    def restore(
+        cls,
+        catalog: DefectCatalog,
+        defects: Iterable[Defect],
+        *,
+        regressed: Iterable[str],
+        last_round: int,
+    ) -> DefectTracker:
+        """Rebuild a tracker from a recorded snapshot (``defects``, ``regressed_defects()``
+        ids and ``last_round``), so a later process continues observing where it stopped.
+
+        The defects are copied: the tracker mutates its own records.
+        """
+        tracker = cls(catalog)
+        for defect in defects:
+            if defect.rubric_item_id not in catalog:
+                raise UnknownRubricItem(
+                    f"snapshot holds a rubric item outside the catalog: {defect.rubric_item_id!r}"
+                )
+            tracker._defects[defect.defect_id] = replace(defect)
+        tracker._regressed = set(regressed) & set(tracker._defects)
+        tracker._last_round = last_round
+        return tracker
 
     # -- 查询 -------------------------------------------------------------
 
