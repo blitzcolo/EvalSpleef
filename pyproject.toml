@@ -1,6 +1,6 @@
 [project]
 name = "evalspleef-workspace"
-version = "0.0.0"
+version = "0.1.0"
 description = "EvalSpleef monorepo root: tooling configuration only. Product code lives under packages/."
 requires-python = ">=3.12"
 dependencies = []
