@@ -174,7 +174,9 @@ goes away and `online: true` when one registers; it sends E `{"t": "peer", "sub_
 
 ### 4.5 Liveness and back-pressure
 
-- Any received byte counts as life. An endpoint that has received nothing for 10 s sends
+- Any received byte counts as life, as soon as the endpoint's transport delivers it, also inside an
+  unfinished WebSocket frame (with TLS: per decrypted record), so a large frame arriving slowly over
+  a lossy path is not silence. An endpoint that has received nothing for 10 s sends
   `{"t": "ping", "n": <counter>}`; the peer answers `{"t": "pong", "n": <same>}`. No byte within
   5 s of a ping is one failure; three consecutive failures declare the hop dead. Both sides use a
   clock that counts suspension. On a lossy path TCP retransmission backoff keeps a live peer silent
@@ -315,7 +317,9 @@ streams up to `end_off`. A background process left behind by the command does no
 open (the shim keeps draining it, section 6.3).
 
 `gc` lists rids whose logs E may reclaim. The scheduler sends it with its next request, after it
-has persisted those results. E always keeps the log of the most recent finished job. Reading a
+has persisted those results. E always keeps the log of the most recent finished job, so a rid
+listed while it is the newest is not reclaimed; the scheduler lists each persisted rid again with a
+later request (for example the rids of its last two finished requests). Reading a
 reclaimed job's output returns a `data` frame with `reclaimed: true` and no payload.
 
 When a `read` names a running job and no bytes exist at `off` yet, E MAY hold the request up to 20 s
