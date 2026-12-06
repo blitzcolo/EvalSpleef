@@ -113,6 +113,27 @@ def test_off_denies_everything_and_full_allows() -> None:
     assert allowed.route.host == "example.com"
 
 
+def test_gateway_hosts_accept_any_method_without_widening_the_allowlist() -> None:
+    policy = Policy(mode=NetMode.DOCS_WHITELIST, allow=("docs.example",), gateway=("gw.example",))
+    posted = policy.decide(method="POST", host="gw.example", port=8711, path="/v1/messages")
+    assert posted.allowed is True
+    assert posted.route is not None and posted.route.host == "gw.example"
+    # Other hosts keep the read-only restriction and the host allowlist.
+    assert policy.decide(method="POST", host="docs.example", port=80).reason == BLOCK_METHOD
+    assert (
+        policy.decide(method="GET", host="other.example", port=80).reason == BLOCK_HOST_NOT_ALLOWED
+    )
+
+
+def test_off_with_a_gateway_allows_only_the_gateway() -> None:
+    policy = Policy.from_mapping({"mode": "off", "gateway": ["gw.example"]})
+    assert policy.decide(method="POST", host="gw.example", port=80, path="/v1/messages").allowed
+    assert policy.decide(method="GET", host="docs.example", port=80).reason == BLOCK_MODE_OFF
+    # A gateway-less off policy is unchanged.
+    plain = Policy(mode=NetMode.OFF)
+    assert plain.decide(method="GET", host="gw.example", port=80).reason == BLOCK_MODE_OFF
+
+
 def test_blocklist_and_metadata_cidrs_win_over_allowlist() -> None:
     policy = Policy(
         mode=NetMode.FULL,

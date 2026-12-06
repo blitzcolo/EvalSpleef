@@ -33,6 +33,15 @@ from evalspleef.spi.errors import PolicyNotEnforceable, SandboxCreateError, Sple
 from evalspleef.spi.sandbox import NetworkPolicy, SandboxSpec
 
 PROXIED_MODES = (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR)
+
+
+def proxied(policy: NetworkPolicy) -> bool:
+    """Whether an egress proxy enforces this policy. A gateway-only ``off`` policy
+    (an in-sandbox shell on a network-off task) is proxied too: the gateway hosts
+    are its only reachable hosts (TECH-DESIGN 8.3)."""
+    return policy.mode in PROXIED_MODES or bool(policy.gateway_hosts)
+
+
 PROXY_ALIAS = "egress-proxy"
 PROXY_PORT = 3128
 #: On sandboxes and egress objects: which scope they belong to.
@@ -102,11 +111,13 @@ class ManagedEgress:
             raise PolicyNotEnforceable("package_mirror needs config 'egress.mirrors'")
 
     def sandbox_scope(self, spec: SandboxSpec) -> Scope | None:
-        """The scope a sandbox joins; ``None`` for ``off`` and ``full``."""
+        """The scope a sandbox joins; ``None`` for unproxied ``off`` and ``full``."""
         policy = spec.network
-        if policy.mode not in PROXIED_MODES:
+        if not proxied(policy):
             return None
         document: dict[str, Any] = {"mode": policy.mode.value, "allow": list(policy.allow_hosts)}
+        if policy.gateway_hosts:
+            document["gateway"] = list(policy.gateway_hosts)
         if policy.mode == NetMode.PACKAGE_MIRROR:
             document["mirrors"] = dict(self.config.mirrors)
         text = yaml.safe_dump(document, sort_keys=True)

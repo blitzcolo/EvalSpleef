@@ -971,23 +971,30 @@ class AppContext:
             verify_root=self.verify_root(),
             agent_judge=agent_judge,
         )
+
         # Agent runners speak the OpenAI protocol: the gateway data-plane URL they
         # get must carry the /v1 suffix (probes take the bare origin instead).
-        runner_gateway_url = (
-            gateway_url
-            if gateway_url.rstrip("/").endswith("/v1")
-            else f"{gateway_url.rstrip('/')}/v1"
-        )
+        def with_v1(url: str) -> str:
+            return url if url.rstrip("/").endswith("/v1") else f"{url.rstrip('/')}/v1"
+
+        runner_gateway_url = with_v1(gateway_url)
+        # In-sandbox shells call the gateway from inside the sandbox: they need its
+        # public address (FR-SBX-03), while remote-tools runners keep the internal one.
+        gateway = self.providers_config().gateway
+        public_url = gateway.public_url if gateway is not None else None
+        sandbox_gateway_url = with_v1(public_url or gateway_url)
 
         def resolve(trial: PlannedTrial) -> TrialSetup:
             if trial.endpoint_id is None:
                 raise UsageError(f"planned trial {trial.trial_id} carries no endpoint id")
+            shell = self.runner_classes().get(trial.shell)
+            in_sandbox = getattr(shell, "supported_modes", ()) == frozenset({"in-sandbox"})
             return TrialSetup(
                 pack=load_task_pack(self.settings.tasks_dir / trial.task_id),
                 endpoint=ModelEndpoint(
                     endpoint_id=trial.endpoint_id,
                     model_alias=public_name(trial.endpoint_id),
-                    gateway_url=runner_gateway_url,
+                    gateway_url=sandbox_gateway_url if in_sandbox else runner_gateway_url,
                 ),
                 versions=(versions_by_endpoint or {}).get(trial.endpoint_id, {}),
             )
@@ -1071,6 +1078,9 @@ class AppContext:
                     revision=hf.revision if hf is not None else None,
                     self_deployed=hf is not None,
                     capabilities=capabilities,
+                    execution_modes=tuple(
+                        sorted(getattr(self.runner_classes().get(shell), "supported_modes", ()))
+                    ),
                 )
             )
         return inputs
@@ -1178,6 +1188,7 @@ class AppContext:
                     requirements=pack.requirements,
                     template=self.template_for(pack),
                     max_cost_usd=pack.budget.max_cost_usd,
+                    execution_modes=pack.execution_modes,
                 )
             )
         return tasks

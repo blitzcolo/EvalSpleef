@@ -237,6 +237,23 @@ async def test_in_sandbox_shells_may_reach_the_gateway_through_the_proxy(
         assert mock_sandbox(agent.sandbox).spec.network.allow_hosts == expected
 
 
+async def test_in_sandbox_on_a_network_off_task_gets_gateway_only_egress(env, request_for) -> None:
+    manager = env.make_manager(gateway_url="http://gw.example:8711")
+    off = replace(request_for().requirements, network=NetMode.OFF, execution_mode="in-sandbox")
+
+    async with manager.lease(request_for(requirements=off)) as agent:
+        policy = mock_sandbox(agent.sandbox).spec.network
+
+    assert policy.mode == NetMode.OFF
+    assert policy.gateway_hosts == ("gw.example",)
+    assert policy.allow_hosts == ()
+
+    async with manager.lease(request_for()) as other:
+        remote = mock_sandbox(other.sandbox).spec.network
+    assert remote.gateway_hosts == ()
+    assert remote.allow_hosts == ()
+
+
 async def test_verifier_cannot_ask_for_network(env, request_for) -> None:
     request = request_for(role="verifier", network=NetworkPolicy(mode=NetMode.FULL))
 

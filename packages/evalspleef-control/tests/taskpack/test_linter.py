@@ -91,29 +91,20 @@ def test_lifetime_rule(pack_factory: Callable[[str], Path], task_yaml_template: 
     assert "7200" in report.errors[0].message
 
 
-def test_in_sandbox_requires_gateway_egress(
+def test_in_sandbox_pack_may_keep_network_off(
     pack_factory: Callable[[str], Path], task_yaml_template: str
 ) -> None:
-    report = lint_task_pack_dir(
-        pack_factory(
-            task_yaml_template.replace(
-                "execution_modes: [remote-tools]", "execution_modes: [in-sandbox]"
+    # TD 8.3: on a network-off pack the lease gives an in-sandbox shell gateway-only
+    # egress, so the pack no longer has to declare an allowlist or a proxied mode.
+    for network in ('network: "off"', "network: docs_whitelist"):
+        report = lint_task_pack_dir(
+            pack_factory(
+                task_yaml_template.replace(
+                    "execution_modes: [remote-tools]", "execution_modes: [in-sandbox]"
+                ).replace('network: "off"', network)
             )
         )
-    )
-    assert "gateway-egress" in _rules(report)
-    assert not report.ok
-
-    # declaring a non-off network mode satisfies the rule
-    report2 = lint_task_pack_dir(
-        pack_factory(
-            task_yaml_template.replace(
-                "execution_modes: [remote-tools]", "execution_modes: [in-sandbox]"
-            ).replace('network: "off"', "network: docs_whitelist")
-        )
-    )
-    assert "gateway-egress" not in _rules(report2)
-    assert report2.ok
+        assert report.ok, report.errors
 
 
 def test_hidden_tests_inside_starter_is_error(pack_factory: Callable[[str], Path]) -> None:

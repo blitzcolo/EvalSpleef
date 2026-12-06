@@ -156,35 +156,6 @@ def _lint_requirements_present(task: dict[str, Any], issues: list[LintIssue]) ->
         )
 
 
-def _lint_gateway_egress(task: dict[str, Any], issues: list[LintIssue]) -> None:
-    runtime = task.get("runtime")
-    if not isinstance(runtime, dict):
-        return
-    modes = runtime.get("execution_modes", ["remote-tools"])
-    if not isinstance(modes, list) or "in-sandbox" not in modes:
-        return
-    requirements = runtime.get("requirements")
-    allow_hosts: list[object] = []
-    network_mode = "off"
-    if isinstance(requirements, dict):
-        raw = requirements.get("allow_hosts", [])
-        allow_hosts = list(raw) if isinstance(raw, list) else []
-        network_mode = str(requirements.get("network", "off"))
-    top_network = task.get("network")
-    top_allowlist = top_network.get("allowlist", []) if isinstance(top_network, dict) else []
-    declared = bool(allow_hosts) or bool(top_allowlist) or network_mode != "off"
-    if not declared:
-        _issue(
-            issues,
-            "error",
-            "gateway-egress",
-            "runtime",
-            "tasks declaring 'in-sandbox' must declare a gateway egress: set "
-            "runtime.requirements.network to a non-off mode or list the gateway "
-            "host in allow_hosts (FR-TSK-03)",
-        )
-
-
 def _lint_hidden_tests(root: Path, task: dict[str, Any], issues: list[LintIssue]) -> None:
     """Hidden tests must never sit inside the agent-visible starter (I10, E.1)."""
     workspace = task.get("workspace")
@@ -275,7 +246,6 @@ def lint_task_pack_dir(root: str | Path) -> LintReport:
     _lint_requirements_present(task, issues)
     _lint_images(task, issues)
     _lint_lifetime(task, issues)
-    _lint_gateway_egress(task, issues)
     _lint_hidden_tests(pack_root, task, issues)
     _lint_rubric_and_defects(pack_root, issues)
 

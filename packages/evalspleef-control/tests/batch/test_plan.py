@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from evalspleef.spi.caps import ModelRequirements, OSFamily
 from evalspleef.spi.probe import ModelCapabilities
 
@@ -71,6 +73,40 @@ async def test_model_without_the_required_capabilities_is_skipped(
         "capability:context_tokens_effective",
     )
     assert not cells["beta"].skipped
+
+
+async def test_a_shell_mode_the_pack_does_not_allow_is_skipped(
+    build, task_factory, model_factory
+) -> None:
+    h = await build(
+        tasks=[task_factory("web-001")],
+        models=[
+            model_factory("alpha", shell="claude-code", execution_modes=("in-sandbox",)),
+            model_factory("beta", shell="terminus", execution_modes=("remote-tools",)),
+        ],
+    )
+
+    cells = {cell.model.slug: cell for cell in h.plan.cells}
+    assert cells["alpha"].skipped
+    assert cells["alpha"].trials == ()
+    assert "in-sandbox" in (cells["alpha"].skip_reason or "")
+    assert not cells["beta"].skipped
+
+
+async def test_trial_requirements_take_the_shells_execution_mode(
+    build, task_factory, model_factory
+) -> None:
+    task = replace(task_factory("web-001"), execution_modes=("remote-tools", "in-sandbox"))
+    h = await build(
+        tasks=[task],
+        models=[
+            model_factory("alpha", shell="claude-code", execution_modes=("in-sandbox",)),
+            model_factory("beta", shell="terminus", execution_modes=("remote-tools",)),
+        ],
+    )
+
+    modes = {cell.model.shell: cell.trials[0].requirements.execution_mode for cell in h.plan.cells}
+    assert modes == {"claude-code": "in-sandbox", "terminus": "remote-tools"}
 
 
 async def test_budget_plan_is_worst_case_agent_spend_of_runnable_cells(build, task_factory) -> None:

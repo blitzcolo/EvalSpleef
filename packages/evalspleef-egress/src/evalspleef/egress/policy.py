@@ -18,6 +18,8 @@ Policy YAML shape::
     mirrors:                        # registry name -> internal read-only mirror base URL
       pip: http://pypi-mirror.internal:8080
       npm: http://npm-mirror.internal:4873
+    gateway:                        # the trial's gateway hosts: any method is allowed,
+      - gateway.example.com         # and with mode 'off' they are the only reachable hosts
 
 The platform blocklist and the metadata CIDRs are always added when the policy is loaded from
 YAML (PRD D.3: the global blocklist applies in any mode).
@@ -197,10 +199,11 @@ def _deny(reason: str) -> Decision:
 
 @dataclass(frozen=True)
 class Policy:
-    """Allowlist, blocklist, blocked CIDRs and package-mirror routes."""
+    """Allowlist, blocklist, blocked CIDRs, package-mirror routes and gateway hosts."""
 
     mode: NetMode
     allow: tuple[str, ...] = ()
+    gateway: tuple[str, ...] = ()
     block: tuple[str, ...] = DEFAULT_BLOCKED_HOSTS
     blocked_cidrs: tuple[str, ...] = DEFAULT_BLOCKED_CIDRS
     mirrors: tuple[MirrorRoute, ...] = ()
@@ -209,6 +212,7 @@ class Policy:
     )
     _allow_rules: tuple[tuple[str, str], ...] = field(init=False, repr=False, compare=False)
     _block_rules: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _gateway_rules: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mode", NetMode(self.mode))
@@ -216,6 +220,12 @@ class Policy:
         block = _dedupe(tuple(entry.strip() for entry in self.block))
         object.__setattr__(self, "allow", allow)
         object.__setattr__(self, "block", block)
+
+        gateway_rules: list[str] = []
+        for entry in _dedupe(tuple(item.strip() for item in self.gateway)):
+            host, _ = _split_entry(entry)
+            gateway_rules.append(host)
+        object.__setattr__(self, "_gateway_rules", tuple(gateway_rules))
 
         allow_rules: list[tuple[str, str]] = []
         for entry in allow:
@@ -243,7 +253,7 @@ class Policy:
         Unknown keys are rejected instead of silently ignored: a typo in a network policy must
         fail closed at load time, not open the sandbox.
         """
-        known = {"mode", "allow", "block", "blocked_cidrs", "mirrors"}
+        known = {"mode", "allow", "block", "blocked_cidrs", "mirrors", "gateway"}
         unknown = set(data) - known
         if unknown:
             raise ValueError(f"unknown policy keys: {', '.join(sorted(unknown))}")
@@ -278,6 +288,7 @@ class Policy:
         return cls(
             mode=mode,
             allow=allow,
+            gateway=_string_tuple(data.get("gateway", []), "gateway"),
             block=_dedupe((*DEFAULT_BLOCKED_HOSTS, *extra_block)),
             blocked_cidrs=_dedupe((*DEFAULT_BLOCKED_CIDRS, *extra_cidrs)),
             mirrors=tuple(mirrors),
@@ -353,12 +364,17 @@ class Policy:
         normalized_method = method.upper()
         if not normalized_host or "/" in normalized_host:
             return _deny(BLOCK_INVALID_HOST)
-        if self.mode is NetMode.OFF:
-            return _deny(BLOCK_MODE_OFF)
         if self.is_blocked_address(normalized_host):
             return _deny(BLOCK_BLOCKED_CIDR)
         if self._host_blocked(normalized_host):
             return _deny(BLOCK_BLOCKED_HOST)
+
+        # The trial's gateway takes any method (model calls are POSTs) and is the only
+        # egress of an in-sandbox shell whose task network is off (TECH-DESIGN 8.3).
+        if any(_host_matches(normalized_host, pattern) for pattern in self._gateway_rules):
+            return _allow(Route(normalized_host, port, path))
+        if self.mode is NetMode.OFF:
+            return _deny(BLOCK_MODE_OFF)
 
         read_only_mode = self.mode in (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR)
         if (

@@ -27,6 +27,10 @@ class NetworkPolicy:
     allow_cidrs: tuple[str, ...] = ()
     via_proxy: str | None = None
     """Egress proxy address. When set the sandbox may reach only this address."""
+    gateway_hosts: tuple[str, ...] = ()
+    """The trial's gateway hosts: reachable with any method through the egress proxy,
+    and the only reachable hosts when ``mode`` is ``off`` for an in-sandbox shell
+    (TECH-DESIGN 8.3). Kept separate from the read-only ``allow_hosts``."""
 
 
 @dataclass(frozen=True)

@@ -415,13 +415,20 @@ class LeaseManager:
             network = request.network or NetworkPolicy(
                 mode=requirements.network, allow_hosts=requirements.allow_hosts
             )
-            if (
-                self._gateway_host is not None
-                and requirements.execution_mode == "in-sandbox"
-                and network.mode in (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR)
-                and self._gateway_host not in network.allow_hosts
-            ):
-                network = replace(network, allow_hosts=(*network.allow_hosts, self._gateway_host))
+            if self._gateway_host is not None and requirements.execution_mode == "in-sandbox":
+                # FR-SBX-03: the gateway is always reachable for an in-sandbox shell, with
+                # any method. On a network-off task it is the only egress (TD 8.3).
+                hosts = network.gateway_hosts
+                if self._gateway_host not in hosts:
+                    hosts = (*hosts, self._gateway_host)
+                network = replace(network, gateway_hosts=hosts)
+                if (
+                    network.mode in (NetMode.DOCS_WHITELIST, NetMode.PACKAGE_MIRROR)
+                    and self._gateway_host not in network.allow_hosts
+                ):
+                    network = replace(
+                        network, allow_hosts=(*network.allow_hosts, self._gateway_host)
+                    )
         spec = SandboxSpec(
             trial_id=request.trial_id,
             lease_id=lease_id,

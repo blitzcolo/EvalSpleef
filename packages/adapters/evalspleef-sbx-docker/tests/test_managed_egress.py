@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+import yaml
 from evalspleef_sbx_docker.egress import SCOPE_LABEL
 from evalspleef_sbx_docker.provider import DockerProvider
 
@@ -85,3 +86,26 @@ def test_proxied_sandbox_joins_its_trial_scope_network_and_proxy() -> None:
 def test_off_and_full_sandboxes_join_no_scope(mode: NetMode) -> None:
     provider = _provider()
     assert SCOPE_LABEL not in provider._labels(_spec(NetworkPolicy(mode=mode)))
+
+
+def test_gateway_only_off_sandbox_gets_a_scoped_proxy_and_gateway_policy() -> None:
+    provider = _provider()
+    policy = NetworkPolicy(mode=NetMode.OFF, gateway_hosts=("gw.example",))
+    spec = _spec(policy)
+    config = provider._container_config(spec, "example:latest", provider._labels(spec))
+    scope = config["Labels"][SCOPE_LABEL]
+    assert config["HostConfig"]["NetworkMode"] == f"spleef-egress-{scope}"
+    assert "HTTPS_PROXY=http://egress-proxy:3128" in config["Env"]
+
+    scope_obj = provider._egress.sandbox_scope(spec)
+    assert scope_obj is not None
+    document = yaml.safe_load(scope_obj.policy_yaml)
+    assert document == {"mode": "off", "allow": [], "gateway": ["gw.example"]}
+
+
+def test_gateway_only_off_requires_an_egress_proxy() -> None:
+    provider = DockerProvider("plain", {}, _Secrets())
+    with pytest.raises(PolicyNotEnforceable):
+        provider._validate_spec(
+            _spec(NetworkPolicy(mode=NetMode.OFF, gateway_hosts=("gw.example",)))
+        )

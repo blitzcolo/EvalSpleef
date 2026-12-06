@@ -8,11 +8,11 @@ against the provider routes and the model's probed capabilities; a cell nothing 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from evalspleef.core.models import TrialId, format_trial_id
 from evalspleef.core.report import cell_id_for
-from evalspleef.spi.caps import RuntimeRequirements
+from evalspleef.spi.caps import ExecutionMode, RuntimeRequirements
 from evalspleef.spi.matching import admit_model
 from evalspleef.spi.probe import ModelCapabilities
 from evalspleef.spi.sandbox import TemplateRef
@@ -44,6 +44,8 @@ class ModelPlanInput:
     self_deployed: bool = False
     capabilities: ModelCapabilities | None = None
     """From the probe report; ``None`` skips the model-capability admission check."""
+    execution_modes: tuple[ExecutionMode, ...] = ()
+    """The shell's supported execution modes; empty means unknown (no admission check)."""
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,8 @@ class TaskPlanInput:
     template: TemplateRef
     max_cost_usd: float
     """Agent-side cost cap of one trial (task budget)."""
+    execution_modes: tuple[ExecutionMode, ...] = ("remote-tools",)
+    """The pack's declared ``runtime.execution_modes``."""
 
 
 @dataclass(frozen=True)
@@ -150,6 +154,19 @@ class BatchPlanner:
         reasons = [f"capability:{reason}" for reason in match.reasons]
         if model.capabilities is not None:
             reasons.extend(admit_model(task.requirements.model, model.capabilities))
+        requirements = task.requirements
+        if model.execution_modes:
+            # The lease's execution mode is the shell's, not the pack's first declared
+            # mode; a pack that allows none of the shell's modes cannot host the cell.
+            allowed = [mode for mode in task.execution_modes if mode in model.execution_modes]
+            if not allowed:
+                reasons.append(
+                    f"capability:shell {model.shell} runs "
+                    f"{'/'.join(model.execution_modes)}, the task allows "
+                    f"{'/'.join(task.execution_modes)}"
+                )
+            else:
+                requirements = replace(requirements, execution_mode=allowed[0])
         trials: tuple[PlannedTrial, ...] = ()
         if not reasons:
             trials = tuple(
@@ -164,7 +181,7 @@ class BatchPlanner:
                     shell=model.shell,
                     epoch=epoch,
                     index=1,
-                    requirements=task.requirements,
+                    requirements=requirements,
                     template=task.template,
                     agent_routes=match.agent.candidates,
                     verifier_routes=match.verifier.candidates,

@@ -61,7 +61,7 @@ from evalspleef.spi.sandbox import (
 )
 from evalspleef.spi.secrets import SecretResolver
 
-from .egress import PROXIED_MODES, SCOPE_LABEL, EgressConfig, ManagedEgress
+from .egress import SCOPE_LABEL, EgressConfig, ManagedEgress, proxied
 from .isolation import isolation_profile
 from .sandbox import DockerSandbox
 from .template_build import build_image
@@ -517,13 +517,14 @@ class DockerProvider(SandboxProvider):
                     f"of the built-in mounts {sorted(builtin)}"
                 )
         policy = spec.network
-        if policy.mode in PROXIED_MODES:
+        if proxied(policy):
             if self._egress is not None:
                 self._egress.validate(policy)
             elif not self._egress_network or not policy.via_proxy:
                 raise PolicyNotEnforceable(
-                    f"network mode {policy.mode.value!r} needs an egress proxy: set config "
-                    "'egress', or 'egress_network' and pass policy.via_proxy"
+                    f"network mode {policy.mode.value!r} with an allowlist or gateway hosts "
+                    "needs an egress proxy: set config 'egress', or 'egress_network' and "
+                    "pass policy.via_proxy"
                 )
         elif policy.allow_hosts or policy.allow_cidrs:
             raise PolicyNotEnforceable(
@@ -533,7 +534,7 @@ class DockerProvider(SandboxProvider):
 
     def _network_mode(self, spec: SandboxSpec) -> str:
         policy = spec.network
-        if policy.mode == NetMode.OFF:
+        if policy.mode == NetMode.OFF and not policy.gateway_hosts:
             return "none"
         if policy.mode == NetMode.FULL:
             return "bridge"
@@ -550,9 +551,9 @@ class DockerProvider(SandboxProvider):
         return value if "://" in value else f"http://{value}"
 
     def _proxy_env(self, spec: SandboxSpec) -> dict[str, str]:
-        """Proxy variables for the proxied modes; empty for ``off`` and ``full``."""
+        """Proxy variables for proxied policies; empty for plain ``off`` and ``full``."""
         policy = spec.network
-        if policy.mode not in PROXIED_MODES:
+        if not proxied(policy):
             return {}
         if self._egress is not None:
             url = ManagedEgress.proxy_url
