@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -140,6 +141,48 @@ func TestHandshakeSecondAttachBumpsEpochAndResets(t *testing.T) {
 	}
 	if got := fc.activations(); len(got) != 2 || got[1] != "u2" {
 		t.Fatalf("activate %v", got)
+	}
+}
+
+func TestAttachRemovesThePreviousSessionsTemporaryFiles(t *testing.T) {
+	a := testAgent(t)
+	p, fc := newPath()
+	ctx := context.Background()
+	a.handleResume(ctx, p, "u1", "cli-1", resumeFrame("s-1", "attach", 0, nil))
+	dir := t.TempDir()
+	data := []byte("a partial upload of the lost session")
+	for _, rid := range []string{"w-open", "w-reg"} {
+		a.files.handle(ctx, beginFrame(rid, filepath.Join(dir, rid+".bin"), data))
+		a.files.data(frame.Header{"ch": "fput", "rid": rid, "off": 0}, data[:9])
+	}
+	// w-reg is known only from its registry, as after an agent restart.
+	a.files.mu.Lock()
+	_ = a.files.ups["w-reg"].f.Close()
+	delete(a.files.ups, "w-reg")
+	a.files.mu.Unlock()
+	left := func() []string {
+		tmp, _ := filepath.Glob(filepath.Join(dir, ".tmp.*"))
+		reg, _ := filepath.Glob(filepath.Join(a.st.UploadsDir(), "*.json"))
+		return append(tmp, reg...)
+	}
+
+	// A resume of the same session (a new agent instance) keeps its writes resumable.
+	a.handleResume(ctx, p, "u2", "cli-1", resumeFrame("s-1", "resume", 1, frame.Header{"agent_instance": "inst-0"}))
+	if got := left(); len(got) != 4 {
+		t.Fatalf("a resume must keep both writes, left %v", got)
+	}
+
+	// A new attach fences the old client: none of its writes can resume.
+	a.handleResume(ctx, p, "u3", "cli-2", resumeFrame("s-1", "attach", 0, nil))
+	if got := left(); len(got) != 0 {
+		t.Fatalf("temporary files of the superseded session left: %v", got)
+	}
+	// The new client's write with a reused rid starts from nothing.
+	a.files.handle(ctx, beginFrame("w-open", filepath.Join(dir, "w-open.bin"), data))
+	if h := fc.lastInner(); h.Str("k") != "fput.r" || h.Str("rid") != "w-open" {
+		t.Fatalf("begin after attach: %v", h)
+	} else if have, _ := h.Int("have"); have != 0 {
+		t.Fatalf("begin after attach found %d stale bytes", have)
 	}
 }
 

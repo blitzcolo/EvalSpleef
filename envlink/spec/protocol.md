@@ -365,7 +365,7 @@ Files and the directories E creates for them belong to the run-as account: direc
 created, a file right before the atomic rename, so a resumable write keeps a temporary file E can
 reopen.
 
-Temporary files of a session are removed when the session ends or a write is aborted.
+Temporary files of a session are removed when a write is aborted and when the session ends for E: on an `attach`, which fences every earlier client of the session (E removes every registered temporary file before it answers `resumed`), and when E clears its state for a new incarnation (6.2). A `resume`, including one after E restarted, keeps them, so the write continues from `have`. E cannot observe a client's grace period; a client that gave up past it leaves its temporary files until the next attach or a new incarnation.
 
 Read (`read_file`): C sends `fget` with `off` and `max` (at most 4 MiB per request). E answers
 with `data` frames `{"ch": "fget", "rid", "off"}`; the last frame of the file has `eof: true`,

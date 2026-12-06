@@ -389,6 +389,14 @@ func (a *Agent) handleResume(ctx context.Context, p *path, sub, client string, h
 	recv := a.rcv.Ack()
 	a.mu.Unlock()
 
+	if mode == "attach" {
+		// Outside a.mu (files sends while holding its own lock) and before the answer, so the
+		// new client's first fput.begin finds no stale write.
+		if err := a.files.endSession(); err != nil {
+			a.logf("attach: removing the previous session's temporary files: %v", err)
+		}
+	}
+
 	a.sendInner(p, hop.PrioCtl, frame.MustEncode(frame.Header{
 		"t": "resumed", "session_id": sess.SessionID, "epoch": sess.Epoch,
 		"agent_instance": a.instance, "incarnation": sess.Incarnation,

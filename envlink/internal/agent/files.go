@@ -346,6 +346,32 @@ func (f *files) dropLocked(up *upload) error {
 	return err
 }
 
+// endSession removes every registered write with its temporary file. An attach supersedes the
+// previous client's session, whose epoch is fenced from then on, so none of its writes can
+// resume (section 5.5: temporary files of a session are removed when the session ends).
+func (f *files) endSession() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var errs []error
+	for _, up := range f.ups {
+		errs = append(errs, f.dropLocked(up))
+	}
+	// Writes registered before an agent restart have no in-memory handle.
+	regs, err := filepath.Glob(filepath.Join(f.st.UploadsDir(), "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, p := range regs {
+		var reg upload
+		if err := state.ReadJSON(p, &reg); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, f.dropLocked(&reg))
+	}
+	return errors.Join(errs...)
+}
+
 func (f *files) get(ctx context.Context, rid, path string, off, window int64) error {
 	path, err := checkPath(path)
 	if err != nil {
