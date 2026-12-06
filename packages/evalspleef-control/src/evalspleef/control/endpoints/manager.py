@@ -405,6 +405,7 @@ class EndpointManager:
         except SpleefError as exc:
             frozen, failures = spec, [f"{type(exc).__name__}: {exc.message}"]
         if failures:
+            handle.observed["failures"] = failures
             await self._transition(handle, S.REJECTED, reason="rejected", failures=failures)
             return handle
         if stored is None:

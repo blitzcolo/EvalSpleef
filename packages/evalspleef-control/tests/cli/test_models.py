@@ -50,6 +50,9 @@ def test_register_rejected_is_domain_failure(
     result = _invoke(cli_runner, args, ["models", "register", "--model", "broken"])
     assert result.exit_code == 1
     assert "broken" in result.output
+    # The tester sees why, not only that registration was refused.
+    assert "REJECTED model_exists:" in result.output
+    assert "'missing-model' not found" in result.output
 
 
 def test_probe_marks_ready_and_stores_report(

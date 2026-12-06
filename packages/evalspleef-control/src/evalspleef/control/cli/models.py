@@ -138,6 +138,8 @@ async def _models_register(
             state = handle.state.value
             typer.echo(f"{spec.slug}@{spec.spec_version}  {handle.endpoint_id}  {state}")
             if handle.state is EndpointState.REJECTED:
+                for failure in handle.observed.get("failures", ()):
+                    typer.echo(f"  REJECTED {failure}")
                 rejected.append(spec.slug)
         if rejected:
             raise DomainError(f"registration rejected: {', '.join(rejected)}")
