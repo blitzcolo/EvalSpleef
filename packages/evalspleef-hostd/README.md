@@ -13,7 +13,8 @@ on the control-plane side that forwards every call to it. Spec: TECH-DESIGN sect
 | `dialout.py` | `TunnelClient`: the daemon's one outbound mTLS stream to hostd-gateway, reconnection with capped backoff |
 | `tunnel.py`, `tunnel_stub.py`, `hub.py` | Tunnel framing, request-id routing and dispatch on both ends; a stub with the gRPC stubs' call shapes; `TunnelHub` (live tunnels by host id, on the gateway's loop) |
 | `remote.py` | `RemoteProvider`: full SPI (including `environment()`) over either transport, typed error translation, streamed exec output |
-| `gateway.py`, `hosts.py` | Control-plane side (hostd-gateway) and `HostRegistry`: inventory, slot accounting, states `active`, `draining`, `lost`, `maintenance` |
+| `gateway.py`, `hosts.py` | Control-plane side (hostd-gateway) and `HostRegistry`: inventory, slot accounting, states `active`, `draining`, `lost`, `maintenance`; a `HostLedger` persists the registry |
+| `embedded.py` | `EmbeddedGateway`: hostd-gateway on its own thread inside the process that runs trials, persisted through the caller's ledger; reached as `RemoteProvider.embedded_gateway` |
 | `security.py` | CA, one-time registration tokens, CSR signing (30 day certificates), rotation helper |
 | `transfer.py` | 4 MiB chunks, sha256 per chunk and per payload, tar framing |
 | `conformance.py`, `loopback.py` | `remote-mock` and `remote-docker` conformance targets; a full loopback stack for tests |
@@ -73,11 +74,38 @@ providers:
     config: {}
 ```
 
-`HOSTD_REGISTRATION_TOKEN=... spleef-hostd hostd.yaml`. On the control-plane side, a process that runs
-`HostGateway` publishes its tunnels under the gateway's name (default `default`), and a
-`remote` provider configured with `host_id` and `provider` (optionally `gateway`) calls
-through it. hostd holds no model or vendor secrets: its
-secret resolver rejects every lookup.
+`HOSTD_REGISTRATION_TOKEN=... spleef-hostd hostd.yaml`. Until a gateway listens the daemon
+retries its registration (and later its tunnel) with backoff; the token is needed only until
+the credentials are stored. hostd holds no model or vendor secrets: its secret resolver
+rejects every lookup.
+
+## Control-plane side
+
+`spleef batch run` serves hostd-gateway for the length of the run when providers.yaml has a
+`hostd_gateway` section, and waits up to `connect_timeout_s` for the hosts its dial-out
+`remote` instances (`host_id` plus `provider`) name before it builds any provider:
+
+```yaml
+hostd_gateway:
+  listen: 0.0.0.0
+  registration_port: 7443
+  gateway_port: 7444
+  server_names: [gateway.example]       # the name each daemon dials
+  ca_cert_file: /etc/spleef/hostd-ca.pem
+  ca_key_ref: vault://hostd/ca-key       # SecretRef
+  enrollment: {mini-01: vault://hostd/enroll/mini-01}   # one-time tokens per host id
+  connect_timeout_s: 60
+sandbox_instances:
+  mini-docker:
+    adapter: remote
+    config: {host_id: mini-01, provider: docker}
+```
+
+The registry is persisted in the store's `host` table with `host.registered`, `host.drained`
+and `host.lost` events on the `hosts` stream, so `spleef hosts list` and `spleef hosts drain`
+work from any process; a drain is forwarded to the daemon at its next heartbeat. A host silent
+for 60 s turns `lost` in the run (its tunnel is closed, so its trials fail as
+`failed_infra` there) or, without a run, by the resident service's `hosts-lost` duty.
 
 ## Conformance
 
@@ -99,20 +127,24 @@ uv run pytest --spleef-provider remote-mock --spleef-report /tmp/remote-mock pac
 - Real surface (2026-12-04, `docs/evidence/hostd-dial-out.md`): a real `spleef-hostd` process in
   dial-out mode against a control-plane process on one Mac: no listening TCP socket, create, exec,
   transfer and destroy on real Docker, `kill -9` and restart with typed fail-fast errors meanwhile.
+- Batch through the tunnel (2026-12-06, `tests/e2e/test_hostd_dialout_batch.py`): a real
+  `spleef-hostd` in front of local Docker dialed out to `spleef batch run`, a logic-001 trial
+  ran both sandboxes through it, the host was listed from another process; a daemon killed
+  mid-trial failed the trial `failed_infra`, and `spleef service serve` marked the host lost.
 - Multi-machine operation (non-loopback addresses, real DNS names, an actual NAT) has not been
   exercised; the dial-out path is what makes it possible, but it has only run on loopback.
 
 ## Known limits
 
-- No control-plane command starts a `HostGateway` yet: a process that wants remote providers from
-  configuration must run one (as the tests and the evidence driver do).
+- Only `spleef batch run` serves the gateway. Other commands (`batch plan`, `providers check`,
+  the resident service's reap duty) cannot reach a dial-out host and say so.
+- The CA is created by the operator (`CertificateAuthority.create()`); no command writes one.
 - A tunnel keeps the certificate it was opened with; a renewed certificate is used from the next
   connection, so a stream that stays up past its certificate's expiry is not cut.
 - Upload parts are queued on the receiving daemon as fast as the stream delivers them; the sender is
   paced (about 32 MiB in flight per stream), the receiver relies on writing to disk faster.
 - A restarted daemon has lost its sandbox table: calls on sandboxes it ran before fail as
   `SandboxLost`; `reap` by labels removes their containers.
-- `HostRegistry` is in memory; a gateway restart forgets hosts until they register again.
 - `RemoteProvider.capabilities()` and `isolation_profile()` are synchronous in the SPI. The first
   call blocks for one round trip; `await provider.preflight()` fills the cache without blocking.
 - `GRPC_ENABLE_FORK_SUPPORT=0` is set when the package is imported (before gRPC loads), so gRPC's

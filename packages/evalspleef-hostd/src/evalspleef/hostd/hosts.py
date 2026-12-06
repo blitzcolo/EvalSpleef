@@ -104,6 +104,21 @@ class HostRegistry:
         self._hosts[host_id] = record
         return record
 
+    def restore(
+        self, host_id: str, *, info: dict[str, Any], hostd_version: str, lost: bool
+    ) -> HostRecord:
+        """A host registered before this registry existed (persisted by the control plane).
+
+        Its liveness window starts now, so a host that never reconnects turns lost one window
+        later; a host persisted as lost stays lost until it heartbeats again.
+        """
+        record = self.register(host_id, "", info=info, hostd_version=hostd_version)
+        record.lost = lost
+        return record
+
+    def knows(self, host_id: str) -> bool:
+        return host_id in self._hosts
+
     def get(self, host_id: str) -> HostRecord:
         try:
             return self._hosts[host_id]

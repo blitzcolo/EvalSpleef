@@ -47,6 +47,12 @@ class TunnelHub:
         if self._sessions.get(host_id) is endpoint:
             del self._sessions[host_id]
 
+    def drop(self, host_id: str, reason: str) -> None:
+        """Close the host's tunnel: its calls in flight fail at once and the daemon reconnects."""
+        endpoint = self._sessions.pop(host_id, None)
+        if endpoint is not None:
+            endpoint.close(reason)
+
     def connected(self, host_id: str) -> bool:
         endpoint = self._sessions.get(host_id)
         return endpoint is not None and not endpoint.closed

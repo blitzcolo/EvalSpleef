@@ -72,6 +72,12 @@ logger = logging.getLogger(__name__)
 
 HOSTD_VERSION = "0.1.0"
 TTL_GUARD_INTERVAL_S = 5.0
+
+
+class GatewayUnreachable(SandboxCreateError):
+    """No hostd-gateway listens at the registration address (no batch run serves one)."""
+
+
 OutputStream = Literal["stdout", "stderr"]
 CallKind = Literal["create", "sandbox", "control", "admin"]
 Transport = Literal["dial-out", "listen"]
@@ -471,6 +477,10 @@ class HostDaemon:
                 timeout=30,
             )
         except grpc.aio.AioRpcError as exc:
+            if exc.code() is grpc.StatusCode.UNAVAILABLE:
+                raise GatewayUnreachable(
+                    f"no hostd-gateway at {link.registration_address}: {exc.details()}"
+                ) from exc
             raise translate(exc, fallback=SandboxCreateError) from exc
         finally:
             await channel.close()
@@ -904,6 +914,27 @@ def _store_credentials(directory: Path, credentials: ClientCredentials) -> None:
             handle.write(data)
 
 
+async def _register_when_reachable(
+    daemon: HostDaemon, config: DaemonConfig, token: str, backoff: Backoff
+) -> ClientCredentials:
+    """Register, waiting with backoff while no gateway listens: the control plane serves one
+    only while a batch runs. A refused token or certificate ends the daemon."""
+    delay = backoff.initial_s
+    while True:
+        try:
+            return await daemon.register(
+                config.link,
+                token,
+                listen_address=config.listen,
+                advertise_address=config.advertise,
+                service_names=config.service_names,
+            )
+        except GatewayUnreachable as exc:
+            logger.warning("registration deferred: %s; retrying in %.1f s", exc.message, delay)
+        await asyncio.sleep(delay)
+        delay = backoff.next(delay)
+
+
 async def run_daemon(config: DaemonConfig) -> None:
     """Register (or reuse stored credentials), take calls, heartbeat and guard TTLs until signalled."""
     # A no-op unless an OTLP endpoint is configured; spans flush again at shutdown.
@@ -921,13 +952,7 @@ async def run_daemon(config: DaemonConfig) -> None:
             raise SystemExit(
                 f"no stored credentials and {config.registration_token_env} is not set"
             )
-        credentials = await daemon.register(
-            config.link,
-            token,
-            listen_address=config.listen,
-            advertise_address=config.advertise,
-            service_names=config.service_names,
-        )
+        credentials = await _register_when_reachable(daemon, config, token, Backoff())
         _store_credentials(config.credentials_dir, credentials)
     if config.listen is not None:
         await daemon.serve(config.listen, credentials)

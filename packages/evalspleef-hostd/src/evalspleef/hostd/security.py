@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import ipaddress
+import math
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -284,6 +285,13 @@ class RegistrationTokens:
         token = secrets.token_urlsafe(32)
         self._pending[self._digest(token)] = (host_id, self._clock.now() + ttl_s)
         return token
+
+    def admit(self, token: str, host_id: str) -> None:
+        """Accept a token the operator provisioned for ``host_id`` (enrollment from config).
+
+        It does not expire; the secret store holding it is where the operator revokes it.
+        """
+        self._pending[self._digest(token)] = (host_id, math.inf)
 
     def redeem(self, token: str, host_id: str) -> None:
         """Consume the token; it is spent even when the presented host id does not match."""

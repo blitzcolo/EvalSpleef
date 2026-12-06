@@ -43,6 +43,8 @@ from evalspleef.spi.secrets import SecretResolver
 
 from . import codec, tracing, transfer
 from ._pb import hostd_pb2 as pb
+from .embedded import EmbeddedGateway, EmbeddedGatewayConfig
+from .gateway import HostLedger
 from .hosts import HostRegistry
 from .hub import DEFAULT_HUB, TunnelHub, published_hub
 from .rpcerrors import translate
@@ -338,6 +340,16 @@ class RemoteProvider(SandboxProvider):
         self._stub: Any = None
         self._capabilities: SandboxCapabilities | None = None
         self._profile: IsolationProfile | None = None
+
+    @classmethod
+    def embedded_gateway(
+        cls, config: Mapping[str, Any], secrets: SecretResolver, ledger: HostLedger
+    ) -> EmbeddedGateway:
+        """The hostd-gateway a control-plane process runs for its dial-out instances.
+
+        Reached through this adapter's entry point, so the control plane never imports hostd.
+        """
+        return EmbeddedGateway(EmbeddedGatewayConfig.parse(config, secrets), ledger)
 
     # -- plumbing ------------------------------------------------------------------------------
 
