@@ -4,17 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from evalspleef.spi.gateway import PriceSpec
 from evalspleef.spi.model import UpstreamRoute
 from evalspleef.spi.runner import ShellTurn
-from evalspleef.testing.scripted_runner import ScriptedRunner
+from evalspleef.testing.scripted_runner import ScriptedRound, ScriptedRunner
 
 
 class _TimedRunner(ScriptedRunner):
     """Its first turn makes one timed and one untimed request through the gateway."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, rounds: list[ScriptedRound] | None = None) -> None:
+        super().__init__(rounds)
         self.gateway: Any = None
         self.trial_id = ""
         self.sent = 0
@@ -73,3 +75,48 @@ async def test_agent_step_records_the_turns_gateway_request_timing(harness_facto
     assert untimed["ttft_ms"] is None and untimed["output_tokens"] == 5
     # Each request is reported once, on the step of the turn that made it.
     assert all(step.payload["gateway_requests"] == [] for step in rest)
+
+
+async def _priced_trial(harness_factory: Any, runner: _TimedRunner) -> float:
+    h = await harness_factory(scripted=runner)
+    await h.gateway.upsert_route(
+        "ep_timed",
+        UpstreamRoute(
+            api_base="http://upstream.invalid/v1",
+            model="m",
+            protocol="chat_completions",
+            api_key_ref="vault://models/test",
+        ),
+    )
+    await h.gateway.set_price("ep_timed", PriceSpec(input_per_mtok=1.0, output_per_mtok=2.0))
+    runner.gateway, runner.trial_id = h.gateway, h.trial.trial_id
+    await h.run()
+    costs = [
+        event.payload["cost"]["agent"]
+        for event in await h.log()
+        if isinstance(event.payload.get("cost"), dict)
+    ]
+    assert costs, "the trial booked no cost"
+    return costs[-1]
+
+
+async def test_native_shell_turn_cost_comes_from_the_gateway_ledger(
+    harness_factory: Any,
+) -> None:
+    # Native shells cannot see per-request prices and report cost 0; the trial books
+    # what the gateway charged for the turn's requests: 150 input + 14 output tokens.
+    cost = await _priced_trial(harness_factory, _TimedRunner())
+
+    assert cost == pytest.approx(150 * 1e-6 + 14 * 2e-6)
+
+
+async def test_a_runner_reported_cost_is_not_double_counted(harness_factory: Any) -> None:
+    # The unified shell reports the gateway's cost header itself: its 0.25 must not
+    # grow by the same requests' ledger cost.
+    runner = _TimedRunner(
+        [ScriptedRound(files={"solution.txt": "work\n"}, final_message="done", cost_usd=0.25)]
+    )
+
+    cost = await _priced_trial(harness_factory, runner)
+
+    assert cost == pytest.approx(0.25)

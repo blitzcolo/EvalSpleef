@@ -24,6 +24,8 @@ class AgentTurns:
         """Gateway usage records already read after earlier turns."""
         self.turn_requests: list[dict[str, Any]] = []
         """Timing fields of the gateway requests of the current turn, for its agent.step event."""
+        self.turn_cost_usd = 0.0
+        """The gateway's own cost for the current turn's requests (native shells report 0)."""
         self.announced: set[tuple[str, float]] = set()
 
     async def send(self, message: str) -> tuple[ShellTurn, float]:
@@ -95,6 +97,7 @@ class AgentTurns:
         fresh = records[self.usage_records_seen :]
         self.usage_records_seen = len(records)
         self.turn_requests = [_request_timing(record) for record in fresh]
+        self.turn_cost_usd = sum(record.cost_usd for record in fresh)
         cold_ms = sum(record.cold_start_ms for record in fresh)
         if cold_ms > 0:
             await attempt.journal.emit(
@@ -111,11 +114,15 @@ class AgentTurns:
         usage = self.attempt.usage
         tokens = turn.usage.input_tokens + turn.usage.output_tokens
         wall = max(max(elapsed, turn.duration_s) - cold_s, 0.0)
+        # The gateway's ledger is authoritative: a runner that cannot see per-request
+        # prices (in-sandbox native shells) reports 0, so book what the gateway charged.
+        cost = turn.cost_usd if turn.cost_usd > 0 else self.turn_cost_usd
+        self.turn_cost_usd = 0.0
         if count_round:
-            usage.add_round(tokens=tokens, agent_cost_usd=turn.cost_usd, wall_clock_s=wall)
+            usage.add_round(tokens=tokens, agent_cost_usd=cost, wall_clock_s=wall)
         else:
             usage.total_tokens += tokens
-            usage.agent_cost_usd += turn.cost_usd
+            usage.agent_cost_usd += cost
             usage.wall_clock_s += wall
 
     def mark_exhausted(self, stop_reason: StopReason) -> None:
