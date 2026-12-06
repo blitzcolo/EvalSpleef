@@ -6,7 +6,8 @@ small state machine: no I/O, no framework imports, no clocks and no randomness.
 
 Covered
 -------
-* ``system`` as a string or as a list of ``text`` blocks.
+* ``system`` as a string or as a list of ``text`` blocks, at the top level or as a
+  ``system`` turn inside ``messages`` (kept in place as a chat ``system`` message).
 * Message blocks ``text``, ``tool_use`` and ``tool_result``.
 * Tools, ``tool_choice`` (``auto`` / ``any`` / ``tool`` / ``none``), ``max_tokens``,
   ``stop_sequences``, ``temperature``, ``top_p``, ``stream``.
@@ -222,6 +223,9 @@ def anthropic_request_to_chat(body: dict[str, Any]) -> dict[str, Any]:
             messages.append(_assistant_message(blocks, where))
         elif role == "user":
             messages.extend(_user_messages(blocks, where))
+        elif role == "system":
+            # Claude Code puts per-session context in a system turn after the first user turn.
+            messages.append({"role": "system", "content": _text_of(blocks, where)})
         else:
             raise ValueError(f"{where}: unsupported role {role!r}")
 

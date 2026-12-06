@@ -112,6 +112,27 @@ def test_tool_result_is_emitted_as_tool_message_before_user_text() -> None:
     ]
 
 
+def test_system_turn_inside_messages_stays_in_place() -> None:
+    # Claude Code 2.1.318 sends its environment section as a system turn after the first user turn.
+    body = {
+        "model": "ep_test",
+        "max_tokens": 64,
+        "system": [{"type": "text", "text": "top"}],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "task"}]},
+            {"role": "system", "content": "# Environment"},
+            {"role": "system", "content": [{"type": "text", "text": "more"}]},
+        ],
+    }
+
+    assert anthropic_request_to_chat(body)["messages"] == [
+        {"role": "system", "content": "top"},
+        {"role": "user", "content": "task"},
+        {"role": "system", "content": "# Environment"},
+        {"role": "system", "content": "more"},
+    ]
+
+
 def test_unsupported_content_block_raises() -> None:
     request = {
         "model": "m",
