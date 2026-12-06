@@ -58,7 +58,7 @@ runtime:
     oci_image: "llm-eval/logic-001@TODO(pin-on-host)"
     macos_image: null
     windows_image: null
-  execution_modes: [remote-tools]
+  execution_modes: [remote-tools, in-sandbox]
   model_requirements:
     tool_calling: required
     min_context_tokens: 32000
