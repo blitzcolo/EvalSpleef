@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,62 +17,11 @@ import (
 
 	"evalspleef/envlink/internal/ctlflow"
 	"evalspleef/envlink/internal/frame"
-	"evalspleef/envlink/internal/hop"
 	"evalspleef/envlink/internal/jobs"
 	"evalspleef/envlink/internal/state"
 	"evalspleef/envlink/internal/sysclock"
 	"evalspleef/envlink/internal/token"
 )
-
-// Config is the agent configuration; ConfigFromEnv fills it from ENVLINK_* variables.
-type Config struct {
-	Relays       []string
-	CAFile       string
-	BackupCAFile string
-	EnvID        string
-	StateDir     string
-	TokenFile    string
-	Token        string // already read; TokenFile is preferred
-	ShimPath     string
-	RunAs        string // account user commands run as; empty = env-agent's own
-	// RunAsPasswordFile holds the run-as account's password; Windows needs it to log on.
-	RunAsPasswordFile string
-	NoReserve         bool // tests skip the 16 MiB metadata reserve
-	Hop               hop.Options
-	PollEvery         time.Duration
-	Logf              func(string, ...any)
-}
-
-// ConfigFromEnv reads the documented environment variables.
-func ConfigFromEnv() Config {
-	return Config{
-		Relays:       strings.FieldsFunc(os.Getenv("ENVLINK_RELAYS"), func(r rune) bool { return r == ',' || r == ' ' }),
-		CAFile:       os.Getenv("ENVLINK_CA_FILE"),
-		BackupCAFile: os.Getenv("ENVLINK_BACKUP_CA_FILE"),
-		EnvID:        os.Getenv("ENVLINK_ENV_ID"),
-		StateDir:     os.Getenv("ENVLINK_STATE_DIR"),
-		TokenFile:    os.Getenv("ENVLINK_TOKEN_FILE"),
-		Token:        os.Getenv("ENVLINK_TOKEN"),
-		RunAs:        os.Getenv("ENVLINK_RUN_AS"),
-
-		RunAsPasswordFile: os.Getenv("ENVLINK_RUN_AS_PASSWORD_FILE"),
-	}
-}
-
-// ReadToken loads the token, preferring the file that only env-agent's account can read.
-func (c *Config) ReadToken() (string, error) {
-	if c.TokenFile != "" {
-		b, err := os.ReadFile(c.TokenFile)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(string(b)), nil
-	}
-	if c.Token == "" {
-		return "", errors.New("agent: no token; set ENVLINK_TOKEN_FILE or ENVLINK_TOKEN")
-	}
-	return strings.TrimSpace(c.Token), nil
-}
 
 // Agent is one env-agent process.
 type Agent struct {
@@ -83,14 +31,17 @@ type Agent struct {
 	jobs     *jobs.Manager
 	files    *files
 	instance string
+	exe      string
 	logf     func(string, ...any)
 	bound    *sysclock.LowerBound
 
-	mu     sync.Mutex
-	snd    *ctlflow.Sender
-	rcv    ctlflow.Receiver
-	active *path
-	live   *path
+	mu      sync.Mutex
+	snd     *ctlflow.Sender
+	rcv     ctlflow.Receiver
+	active  *path
+	live    *path
+	stopRun context.CancelCauseFunc
+	updated bool // a self-update installed a new binary; Close hands the profile over
 }
 
 // New opens the state directory, computes the incarnation, builds the dialer and reconciles
@@ -160,21 +111,30 @@ func New(cfg Config) (*Agent, error) {
 	if a.dialer.HopOpts.Clock == nil {
 		a.dialer.HopOpts.Clock = sysclock.BootTime
 	}
+	a.exe = cfg.Executable
+	if a.exe == "" {
+		if a.exe, err = os.Executable(); err != nil {
+			return nil, err
+		}
+	}
+	removeOldBinaries(a.exe)
 	a.jobs = jobs.NewManager(st, a)
 	a.jobs.ShimPath = cfg.ShimPath
 	a.jobs.RunAs = cfg.RunAs
 	a.jobs.RunAsPasswordFile = cfg.RunAsPasswordFile
 	if a.jobs.ShimPath == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, err
-		}
-		a.jobs.ShimPath = exe
+		a.jobs.ShimPath = a.exe
 	}
 	if cfg.PollEvery > 0 {
 		a.jobs.PollEvery = cfg.PollEvery
 	}
 	a.jobs.Logf = cfg.Logf
+	// Before any shim starts: commands get the account's profile from this hold. Without it a
+	// command still runs as the account (or fails with 127 if the logon fails), but its HKCU and
+	// profile variables are not the account's.
+	if err := a.jobs.HoldProfile(); err != nil {
+		a.logf("run-as profile not loaded: %v", err)
+	}
 	own, err := newOwner(cfg.RunAs)
 	if err != nil {
 		return nil, fmt.Errorf("agent: run-as account %q: %w", cfg.RunAs, err)
@@ -186,15 +146,29 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
+// Close releases what the agent holds for its lifetime: the run-as profile is unloaded, or,
+// after a self-update, handed over to the agent that runs the new binary.
+func (a *Agent) Close() error {
+	a.mu.Lock()
+	handover := a.updated
+	a.mu.Unlock()
+	return a.jobs.ReleaseProfile(handover)
+}
+
 // Store exposes the state store for tests.
 func (a *Agent) Store() *state.Store { return a.st }
 
 // Instance returns this process's agent_instance.
 func (a *Agent) Instance() string { return a.instance }
 
-// Run dials and re-dials until ctx is done. A failed relay moves to the end of the round;
-// only a whole failed round backs off.
+// Run dials and re-dials until ctx is done or a self-update ends it with ErrUpdated. A failed
+// relay moves to the end of the round; only a whole failed round backs off.
 func (a *Agent) Run(ctx context.Context) error {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	a.mu.Lock()
+	a.stopRun = stop
+	a.mu.Unlock()
 	var relays []*url.URL
 	for _, r := range a.cfg.Relays {
 		u, err := RelayURL(r)
@@ -224,7 +198,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.logf("whole round failed; retrying in %s", delay)
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return context.Cause(ctx)
 			case <-time.After(delay):
 			}
 			continue
@@ -247,7 +221,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.logf("path %s ended: %v (hop: %v); redialling", p.relayURL, err, hopErr)
 		}
 	}
-	return ctx.Err()
+	return context.Cause(ctx)
 }
 
 // suspendWatch reconnects at once after a wall-clock jump or resume from sleep instead of

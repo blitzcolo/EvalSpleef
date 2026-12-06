@@ -58,6 +58,7 @@ type Manager struct {
 
 	mu       sync.Mutex
 	watching map[string]bool
+	prof     *heldProfile // the run-as profile this agent holds (HoldProfile)
 }
 
 // NewManager returns a manager over st reporting through send.

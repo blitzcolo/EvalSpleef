@@ -8,6 +8,16 @@ import (
 	"syscall"
 )
 
+// heldProfile is empty on Unix: a user's environment comes from its passwd entry, with no
+// profile to load.
+type heldProfile struct{}
+
+// HoldProfile has nothing to load on Unix.
+func (m *Manager) HoldProfile() error { return nil }
+
+// ReleaseProfile has nothing to release on Unix.
+func (m *Manager) ReleaseProfile(bool) error { return nil }
+
 // launch starts the shim with the job lock and a status pipe inherited as fd 3 and fd 4. The
 // parent drops its own lock copy, so the lock's lifetime is exactly the shim's.
 func (m *Manager) launch(rec *Record, lk *jobLock) (*os.File, error) {

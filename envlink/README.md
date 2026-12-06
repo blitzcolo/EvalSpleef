@@ -121,13 +121,31 @@ token is never embedded), sets restart-on-failure, starts it and returns once it
 replaces the configuration of an existing service of that name.
 
 Each job runs in its own Job Object without kill-on-close: background processes outlive the
-main process and the shim, and `timeout_s` terminates the whole tree. The shim logs the run-as
-account on (interactive logon, its profile loaded) and builds the command's environment from that
-account's environment block plus the request's `env`; if the logon fails, the job fails with exit
-127 instead of running as SYSTEM. `shell` runs under `cmd.exe /d /s /c`. An agent started from
+main process and the shim, and `timeout_s` terminates the whole tree. The agent loads the run-as
+account's profile once and holds it while it runs, so every command gets the account's
+environment and HKCU; the shim only logs the account on (interactive logon) and builds the
+command's environment from that account's environment block plus the request's `env`. If the
+logon fails, the job fails with exit 127 instead of running as SYSTEM. A shim killed mid-job
+therefore leaves no profile load behind. The load is recorded in `meta/profile.json`: a clean
+stop (`service uninstall`, a service stop) unloads it, and an agent that was killed or replaced
+by a self-update leaves the record so the next agent adopts the load instead of adding one. `shell` runs under `cmd.exe /d /s /c`. An agent started from
 an OpenSSH session sits in the session's kill-on-close job; it starts its shims with
 `CREATE_BREAKAWAY_FROM_JOB` when that job allows it, but jobs only outlive the session reliably
 under the service.
+
+## Self-update
+
+The client writes the new binary with `write_file`, then sends the `update` control kind with its
+path, size and SHA-256. The agent copies the file next to its own executable, checks the copy
+(never the uploaded file, which the run-as account owns), and swaps it in: on Unix a rename over
+the executable, then a re-exec in the same process, so a container whose entry point is env-agent
+keeps running; on Windows the running exe is renamed to `env-agent.<agent_instance>.old`, the new
+one takes its place and the agent ends with a service-specific error, which the service recovery
+actions answer with a start of the new binary after 5 s. Shims keep running and the new agent
+adopts them from the state directory. The answer, `update.r` with the new `agent_instance`, comes
+from the agent that runs the requested binary, after the client re-sends the request on the reset
+that the new `agent_instance` causes. Old binaries still held by a shim are deleted at a later
+start. A plain (non-service) run on Windows has nothing that restarts it and exits.
 
 ## Test
 
@@ -143,7 +161,9 @@ go test -race ./...
 `invalid.json`. `internal/jobs` runs real shims through the test binary, including killing a
 shim mid-job, `timeout_s`, background-process draining and log reclamation. `internal/e2e`
 runs a real relay, a real agent and a Go test client over TLS on loopback, kills the relay
-mid-transfer and checks the hash and the exactly-once property.
+mid-transfer and checks the hash and the exactly-once property, restarts the agent under a client
+whose relay connection stays up, and (`TestSelfUpdateWithARunningJob`, Unix) builds the real
+env-agent, or takes `ENVLINK_TEST_AGENT_EXE`, and updates it twice while a job runs.
 
 Windows tests build on any host and run on a Windows machine without Go:
 
@@ -156,14 +176,17 @@ a local standard account (`env-agent account ensure`) named by `ENVLINK_TEST_RUN
 `ENVLINK_TEST_RUN_AS_PASSWORD_FILE`. The service test in `internal/e2e` installs the real
 binary as the service `envlink-agent-test` and needs `ENVLINK_TEST_SERVICE=1` and
 `ENVLINK_TEST_AGENT_EXE`; it also needs the run-as variables, because only a LocalSystem
-process can create a process for another account.
+process can create a process for another account. It kills a shim mid-job and the agent itself,
+then uninstalls and runs `account remove`, which fails if any profile load was left behind. The
+Windows self-update test installs a copy of that binary the same way and updates it twice while
+a job runs.
 
 ## Version 1 limits
 
 - Linux and Windows (amd64, verified on Windows Server 2025) are supported targets. Darwin works
   for development and tests.
 - On Windows the VM generation id is empty: there is no documented user-mode interface to it.
-  The Windows session helper for GUI tasks and self-update are not implemented.
+  The Windows session helper for GUI tasks is not implemented.
 - `pty.*` frames are reserved and answered with `unknown_kind`.
 - The registration token is the session credential; a separate session credential is not
   implemented (section 9).

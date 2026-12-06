@@ -3,9 +3,7 @@ package e2e_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,9 +18,6 @@ import (
 
 	"evalspleef/envlink/internal/client"
 	"evalspleef/envlink/internal/frame"
-	"evalspleef/envlink/internal/relay"
-	"evalspleef/envlink/internal/relaytest"
-	"evalspleef/envlink/internal/winacl"
 )
 
 const testServiceName = "envlink-agent-test"
@@ -97,83 +92,29 @@ func execOut(t *testing.T, ctx context.Context, c *client.Client, req frame.Head
 }
 
 // TestWindowsServiceRunsJobsAsTheRunAsAccount installs the real env-agent as a LocalSystem
-// service against a relay on loopback: commands run as the run-as account with its profile,
-// uploads are handed to that account, the agent's secrets stay out of its reach, and an agent
-// killed by force is restarted by the SCM with every result kept exactly once.
+// service against a relay on loopback: commands run as the run-as account with its profile and
+// HKCU, uploads are handed to that account, the agent's secrets stay out of its reach, a shim
+// killed mid-job and an agent killed by force leave no profile load behind, and the SCM restarts
+// the agent with every result kept exactly once.
 func TestWindowsServiceRunsJobsAsTheRunAsAccount(t *testing.T) {
-	exe := os.Getenv("ENVLINK_TEST_AGENT_EXE")
-	account := os.Getenv("ENVLINK_TEST_RUN_AS")
-	password := os.Getenv("ENVLINK_TEST_RUN_AS_PASSWORD_FILE")
-	if os.Getenv("ENVLINK_TEST_SERVICE") != "1" || exe == "" || account == "" || password == "" {
-		t.Skip("set ENVLINK_TEST_SERVICE=1, ENVLINK_TEST_AGENT_EXE, ENVLINK_TEST_RUN_AS and ENVLINK_TEST_RUN_AS_PASSWORD_FILE")
-	}
-	// The test runs the account's whole life the way a carrier does: ensure, service, jobs,
-	// uninstall, remove.
-	if out, err := exec.Command(exe, "account", "ensure", "--name", account, "--password-file", password).CombinedOutput(); err != nil {
-		t.Fatalf("account ensure: %v\n%s", err, out)
-	}
-	f := relaytest.Start(t, relay.Config{})
-	base, err := os.MkdirTemp(filepath.Dir(exe), "svc-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
-	// Only SYSTEM and Administrators reach base: the run-as account can use what is inside only
-	// through the entries the agent grants it.
-	if err := winacl.Protect(base); err != nil {
-		t.Fatal(err)
-	}
-	tokenFile, caFile := filepath.Join(base, "env.token"), filepath.Join(base, "ca.pem")
-	if err := os.WriteFile(tokenFile, []byte(f.EnvToken("env-w")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(caFile, f.CA.CertPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The log lies outside base, where it would inherit entries for Users: only the agent's own
-	// protection keeps the run-as account out of it.
-	logFile := base + ".log"
-	t.Cleanup(func() { _ = os.Remove(logFile) })
-	uninstall := func() ([]byte, error) {
-		return exec.Command(exe, "service", "uninstall", "-name", testServiceName).CombinedOutput()
-	}
-	t.Cleanup(func() {
-		out, err := uninstall()
-		t.Logf("cleanup uninstall: %s %v", out, err)
-		if t.Failed() {
-			if log, err := os.ReadFile(logFile); err == nil {
-				t.Logf("agent log:\n%s", log)
-			}
-		}
-	})
-	out, err := exec.Command(exe, "service", "install", "-name", testServiceName,
-		"-relays", f.Addr, "-ca", caFile, "-env-id", "env-w", "-state", filepath.Join(base, "state"),
-		"-token-file", tokenFile, "-run-as", account, "-run-as-password-file", password, "-log-file", logFile).CombinedOutput()
-	if err != nil {
-		log, _ := os.ReadFile(logFile)
-		t.Fatalf("service install: %v\n%s\nlog:\n%s", err, out, log)
-	}
-	t.Logf("install: %s", out)
-	for _, private := range []string{tokenFile, logFile} {
+	ts := installTestService(t, "env-w")
+	for _, private := range []string{ts.tokenFile, ts.logFile} {
 		if got := daclGrantees(t, private); !slices.Equal(got, []string{"S-1-5-18", "S-1-5-32-544"}) {
 			t.Fatalf("%s grants %v, want SYSTEM and Administrators only", private, got)
 		}
 	}
-
-	c, err := client.New(client.Options{EnvID: "env-w", SessionID: "s-w", Token: f.ClientToken("env-w"), Roots: f.Pool, Logf: t.Logf})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Close)
+	running := make(chan string, 8)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	if err := c.Connect(ctx, f.Addr); err != nil {
-		t.Fatal(err)
-	}
+	c := ts.connect(t, ctx, func(h frame.Header) {
+		if h.Str("state") == "running" {
+			running <- h.Str("rid")
+		}
+	})
 
 	ev, who, _ := execOut(t, ctx, c, frame.Header{"rid": "who-1", "argv": []any{"whoami"}})
-	if !strings.HasSuffix(strings.TrimSpace(strings.ToLower(who)), `\`+strings.ToLower(account)) {
-		t.Fatalf("whoami says %q, want the run-as account %s", who, account)
+	if !strings.HasSuffix(strings.TrimSpace(strings.ToLower(who)), `\`+strings.ToLower(ts.account)) {
+		t.Fatalf("whoami says %q, want the run-as account %s", who, ts.account)
 	}
 	_, env, _ := execOut(t, ctx, c, frame.Header{"rid": "env-1", "argv": []any{"cmd.exe", "/d", "/c", "set"}})
 	vars := map[string]string{}
@@ -185,11 +126,12 @@ func TestWindowsServiceRunsJobsAsTheRunAsAccount(t *testing.T) {
 			}
 		}
 	}
-	if !strings.EqualFold(vars["USERNAME"], account) || !strings.Contains(strings.ToLower(vars["USERPROFILE"]), strings.ToLower(account)) {
+	if !strings.EqualFold(vars["USERNAME"], ts.account) || !strings.Contains(strings.ToLower(vars["USERPROFILE"]), strings.ToLower(ts.account)) {
 		t.Fatalf("USERNAME %q USERPROFILE %q, want the run-as account's profile", vars["USERNAME"], vars["USERPROFILE"])
 	}
+	assertHKCUIsTheAccounts(t, ctx, c, ts.account)
 
-	target := filepath.Join(base, "upload", "sub", "note.txt")
+	target := filepath.Join(ts.base, "upload", "sub", "note.txt")
 	data := []byte("uploaded for the run-as account")
 	if err := c.WriteFile(ctx, "w-1", target, data); err != nil {
 		t.Fatal(err)
@@ -201,28 +143,23 @@ func TestWindowsServiceRunsJobsAsTheRunAsAccount(t *testing.T) {
 	if got, _ := os.ReadFile(target); !bytes.HasSuffix(got, []byte("appended\r\n")) {
 		t.Fatalf("the run-as account could not write its upload: %q", got)
 	}
-	secretEv, secret, _ := execOut(t, ctx, c, frame.Header{"rid": "secret-1", "shell": `type "` + tokenFile + `"`})
+	secretEv, secret, _ := execOut(t, ctx, c, frame.Header{"rid": "secret-1", "shell": `type "` + ts.tokenFile + `"`})
 	if secretEv.ExitCode == 0 || strings.Contains(secret, ".") {
 		t.Fatalf("the run-as account read the agent's token file: exit %d, %q", secretEv.ExitCode, secret)
 	}
-	logEv, logOut, _ := execOut(t, ctx, c, frame.Header{"rid": "log-1", "shell": `type "` + logFile + `"`})
+	logEv, logOut, _ := execOut(t, ctx, c, frame.Header{"rid": "log-1", "shell": `type "` + ts.logFile + `"`})
 	if logEv.ExitCode == 0 || strings.Contains(logOut, "env-agent") {
 		t.Fatalf("the run-as account read the agent's log: exit %d, %q", logEv.ExitCode, logOut)
 	}
 
-	m, err := mgr.Connect()
-	if err != nil {
-		t.Fatal(err)
-	}
+	m, s := openTestService(t)
 	defer m.Disconnect()
-	s, err := m.OpenService(testServiceName)
-	if err != nil {
-		t.Fatal(err)
-	}
 	before, err := s.Query()
 	if err != nil || before.State != svc.Running || before.ProcessId == 0 {
 		t.Fatalf("service before the crash: %+v %v", before, err)
 	}
+	killShimMidJob(t, ctx, c, running, before.ProcessId)
+
 	proc, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, before.ProcessId)
 	if err != nil {
 		t.Fatal(err)
@@ -237,12 +174,8 @@ func TestWindowsServiceRunsJobsAsTheRunAsAccount(t *testing.T) {
 		return st.ProcessId != 0 && st.ProcessId != before.ProcessId
 	})
 	t.Logf("SCM restarted the agent: pid %d -> %d", before.ProcessId, after.ProcessId)
-	// The Go test client resumes only when its own relay connection drops, so the relay drops
-	// every connection, as in TestReconnectResumesWithoutReset; the client then resumes with the
-	// new agent instance.
-	f.Relay.CloseAll()
-	f.Restart()
-
+	// The client's own relay connection stays up: it learns of the new agent through presence
+	// and resumes with it.
 	again, err := c.Exec(ctx, frame.Header{"rid": "who-1", "argv": []any{"whoami"}})
 	if err != nil || again.State != "exited" || again.ExitCode != ev.ExitCode {
 		t.Fatalf("repeat after the restart: %v %v", again, err)
@@ -254,12 +187,5 @@ func TestWindowsServiceRunsJobsAsTheRunAsAccount(t *testing.T) {
 
 	// The SCM deletes a service once the last handle to it closes, ours included.
 	s.Close()
-	out, err = uninstall()
-	if err != nil {
-		t.Fatalf("uninstall: %v %s", err, out)
-	}
-	if _, err := m.OpenService(testServiceName); !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		t.Fatalf("service still registered after uninstall: %v", err)
-	}
-	assertAccountRemoveDeletesProfile(t, exe, account)
+	ts.removeAll(t)
 }

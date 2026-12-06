@@ -107,11 +107,24 @@ func runAgent(ctx context.Context, cfg agent.Config) error {
 	if cfg.StateDir == "" {
 		return errors.New("state directory required (--state or ENVLINK_STATE_DIR)")
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cfg.Executable = exe
+	reapInherited()
 	a, err := agent.New(cfg)
 	if err != nil {
 		return err
 	}
-	if err := a.Run(ctx); err != nil && ctx.Err() == nil {
+	err = a.Run(ctx)
+	if cerr := a.Close(); cerr != nil {
+		log.Printf("release: %v", cerr)
+	}
+	if errors.Is(err, agent.ErrUpdated) {
+		return restart(cfg)
+	}
+	if err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil

@@ -228,6 +228,8 @@ func (a *Agent) handleKind(ctx context.Context, h frame.Header) {
 		}
 	case "fstat", "fput.begin", "fput.commit", "fput.abort", "fget":
 		a.files.handle(ctx, h)
+	case "update":
+		a.update(h)
 	default:
 		code := "unknown_kind" // pty.* is reserved and also lands here
 		a.SendCtl(errorHeader(rid, code, "unknown kind "+k))

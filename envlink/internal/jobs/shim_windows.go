@@ -33,7 +33,6 @@ type winProcess struct {
 	process windows.Handle
 	job     windows.Handle
 	token   windows.Token // the run-as logon; 0 when the command runs as the shim's account
-	profile windows.Handle
 }
 
 func startCommand(rec *Record, o ShimOptions, stdout, stderr *os.File) (jobProcess, error) {
@@ -48,10 +47,11 @@ func startCommand(rec *Record, o ShimOptions, stdout, stderr *os.File) (jobProce
 	if o.RunAs != "" {
 		// The command runs as the run-as account or not at all: a failed switch is an error,
 		// never a fallback to the shim's own (privileged) account.
-		if err := p.logon(o.RunAs, o.RunAsPasswordFile); err != nil {
+		tok, err := logonUser(o.RunAs, o.RunAsPasswordFile)
+		if err != nil {
 			return nil, fmt.Errorf("run-as account %q: %w", o.RunAs, err)
 		}
-		envToken = p.token
+		p.token, envToken = tok, tok
 	} else {
 		if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE|windows.TOKEN_IMPERSONATE, &envToken); err != nil {
 			return nil, fmt.Errorf("own token: %w", err)
@@ -213,9 +213,6 @@ func (p *winProcess) release() {
 	}
 	if p.job != 0 {
 		_ = windows.CloseHandle(p.job)
-	}
-	if p.profile != 0 {
-		_, _, _ = procUnloadUserProfile.Call(uintptr(p.token), uintptr(p.profile))
 	}
 	if p.token != 0 {
 		_ = p.token.Close()
