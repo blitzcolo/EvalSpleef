@@ -1,0 +1,25 @@
+# The smallest working setup: one OpenAI-compatible model account and local Docker.
+# Keys are env:// references; export them in the shell that runs the gateway and the CLI.
+# Another OpenAI-compatible vendor works the same way: change base_url and the key variable.
+model_accounts:
+  deepseek:
+    adapter: openai-compatible
+    base_url: https://api.deepseek.com
+    api_key_ref: env://DEEPSEEK_API_KEY
+
+sandbox_instances:
+  local-docker:
+    adapter: docker
+    config:
+      runtime: runc
+    limits:
+      max_concurrency: 2
+
+routes:
+  - when: {os: linux}
+    prefer: [local-docker]
+  - when: {role: verifier}
+    prefer: [local-docker]
+
+gateway:
+  internal_url: "${SPLEEF_GATEWAY_URL}"

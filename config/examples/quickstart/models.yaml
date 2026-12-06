@@ -1,0 +1,19 @@
+# One model under test. Prices are USD per million tokens; set your model's own so the
+# budget check and the cost ledger are right.
+models:
+  - slug: deepseek-flash
+    spec_version: 1
+    family: deepseek
+    roles: [target]
+    source: {type: vendor, vendor: deepseek, model_id: deepseek-flash}
+    deployment:
+      adapter: openai-compatible
+      account: deepseek
+      params:
+        model: deepseek-flash
+        pricing: {input_per_mtok: 0.30, output_per_mtok: 1.20, cached_per_mtok: 0.006}
+    declared_context_tokens: 131072
+    declared_max_output_tokens: 32768
+    pricing_ref: "api:deepseek@2026-11"
+    license: proprietary
+    owner: quickstart
