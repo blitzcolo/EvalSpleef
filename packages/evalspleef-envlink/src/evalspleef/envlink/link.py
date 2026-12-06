@@ -22,7 +22,7 @@ from aiohttp import ClientWebSocketResponse, WSMsgType
 from .clock import Clock
 from .errors import FrameError, SessionLost
 from .frames import FRAME_MAX, Header, decode, encode
-from .liveness import PONG_TIMEOUT_S, liveness, widened
+from .liveness import PONG_TIMEOUT_S, HopWebSocket, liveness, widened
 
 ATTEMPT_BUDGET_S = 6.0
 ATTEMPT_BUDGET_MAX_S = 120.0
@@ -133,7 +133,9 @@ class RelayLink:
     async def _serve_once(self, budget_s: float) -> None:
         timeout = aiohttp.ClientTimeout(total=budget_s)
         async with (
-            aiohttp.ClientSession(timeout=timeout, trust_env=False) as session,
+            aiohttp.ClientSession(
+                timeout=timeout, trust_env=False, ws_response_class=HopWebSocket
+            ) as session,
             session.ws_connect(
                 f"{self.url}/v1/client",
                 ssl=self._context,
@@ -142,6 +144,9 @@ class RelayLink:
                 max_msg_size=FRAME_MAX,
             ) as ws,
         ):
+            if not isinstance(ws, HopWebSocket):
+                raise TypeError(f"ws_connect returned {type(ws).__name__}, not HopWebSocket")
+            ws.count_arrivals(self._arrived)
             await self._handshake(ws)
             self._ws = ws
             self.generation += 1
@@ -172,6 +177,10 @@ class RelayLink:
         await asyncio.gather(*pending, return_exceptions=True)
         for task in done:
             task.result()
+
+    def _arrived(self) -> None:
+        """Any received byte is life, even one in the middle of a frame (spec 4.5)."""
+        self._last_recv = self._clock.now()
 
     async def _handshake(self, ws: ClientWebSocketResponse) -> None:
         await ws.send_bytes(
@@ -214,7 +223,6 @@ class RelayLink:
                     message.type == WSMsgType.CLOSE and message.extra == "dead"
                 )
                 return
-            self._last_recv = self._clock.now()
             if message.type == WSMsgType.TEXT:
                 await ws.close(code=1003, message=b"text messages are a protocol error")
                 return

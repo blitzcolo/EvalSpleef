@@ -5,11 +5,13 @@ causality, liveness and the grace period. Clocks are injected; no test sleeps.
 from __future__ import annotations
 
 import asyncio
+import struct
 
 import pytest
+from aiohttp.client_proto import ResponseHandler
 from envlink_fakes_agent import Job
 
-from evalspleef.envlink import SessionLost
+from evalspleef.envlink import SessionLost, frames
 from evalspleef.envlink.ctl import ControlFlow
 from evalspleef.envlink.link import attempt_budget
 from evalspleef.envlink.liveness import MAX_PONG_TIMEOUT_S, PONG_TIMEOUT_S, widened
@@ -177,6 +179,45 @@ async def test_a_dead_hop_is_detected_and_replaced(harness) -> None:
     harness.relay.answer_pings = True
     result = await asyncio.wait_for(client.exec("r-1", "make"), TIMEOUT)
     assert result.exit_code == 0
+
+
+async def test_a_frame_arriving_slowly_is_life_not_silence(harness, monkeypatch) -> None:
+    """Spec 4.5: bytes of a frame still in flight count as life, not only whole messages.
+
+    The relay answers no ping and sends one 28 KiB frame in 2 KiB pieces, 3 s apart: about
+    40 s without a complete message, while a byte arrives every 3 s. The hop must stay up.
+    """
+    client, _agent = await harness.connected(runner=scripted())
+    harness.relay.answer_pings = False
+    protocol = client._session._links[0]._ws._response.connection.protocol
+    relay = harness.relay
+    seen = [0]
+    deliver = ResponseHandler.data_received
+
+    def observed(handler: ResponseHandler, data: bytes) -> None:
+        deliver(handler, data)
+        if handler is protocol:
+            seen[0] += len(data)
+            relay.watch.notify()
+
+    monkeypatch.setattr(ResponseHandler, "data_received", observed)
+    inner = frames.encode({"t": "pong", "n": 0}, b"\xa5" * (28 << 10))
+    wire = b"\x82\x7e" + struct.pack(">H", len(inner)) + inner  # unmasked binary frame
+    pieces = [wire[i : i + 2048] for i in range(0, len(wire), 2048)]
+    sent = 0
+    for index, piece in enumerate(pieces):
+        if index:
+            harness.clock.advance(3)
+        relay.write_raw_to_clients(piece)
+        sent += len(piece)
+        await relay.watch.until(lambda total=sent: seen[0] >= total or relay.client_hellos > 1)
+        assert relay.client_hellos == 1, f"hop declared dead {3 * index} s into the frame"
+
+    result = await asyncio.wait_for(client.exec("r-1", "make"), TIMEOUT)
+    assert result.exit_code == 0
+    assert harness.clock.now() - 1_000.0 >= 40
+    assert harness.relay.client_pings == 0
+    assert harness.relay.client_hellos == 1
 
 
 async def test_a_disconnect_beyond_the_grace_period_is_sandbox_lost(harness) -> None:

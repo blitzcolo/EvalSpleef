@@ -8,6 +8,7 @@ back-pressure watermarks are not simulated.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ class Sub:
     sub_id: str
     client_instance: str
     conn_seq: int
+    transport: asyncio.Transport | None = None
     active: bool = False
     fenced: bool = False
 
@@ -100,6 +102,12 @@ class FakeRelay:
             self.dropped_clients += 1
             await sub.ws.close(code=1001, message=reason)
         self.watch.notify()
+
+    def write_raw_to_clients(self, data: bytes) -> None:
+        """Put bytes straight on every client socket, e.g. one WebSocket frame in pieces."""
+        for sub in self.subs.values():
+            assert sub.transport is not None
+            sub.transport.write(data)
 
     async def drop_env(self, env_id: str) -> None:
         conn = self.envs.get(env_id)
@@ -220,6 +228,7 @@ class FakeRelay:
                             sub_id=sub_id,
                             client_instance=instance,
                             conn_seq=conn_seq,
+                            transport=request.transport,
                         )
                         self.subs[sub_id] = sub
                         owned.append(sub_id)
