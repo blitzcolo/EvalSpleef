@@ -8,6 +8,7 @@ object. It logs its argv and environment so the wiring can be asserted.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -103,14 +104,6 @@ async def test_env_points_every_model_slot_at_the_gateway_alias(
         "CLAUDE_CODE_SUBAGENT_MODEL",
     ):
         assert env[slot] == MODEL_ALIAS, slot
-    for switch in (
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-        "DISABLE_AUTOUPDATER",
-        "DISABLE_TELEMETRY",
-        "DISABLE_ERROR_REPORTING",
-        "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
-    ):
-        assert env[switch] == "1", switch
     assert env["HOME"] == "/workspace/.spleef-native/claude-code-home"
     assert "ANTHROPIC_API_KEY" not in env
     assert "SPLEEF_KEY" not in env
@@ -120,6 +113,40 @@ async def test_env_points_every_model_slot_at_the_gateway_alias(
     )
     assert settings["permissions"]["deny"] == ["WebSearch", "WebFetch"]
     await runner.stop()
+
+
+async def test_settings_turn_side_traffic_off_and_their_digest_is_in_the_version(
+    sandbox: MockSandbox, fake_claude: Callable[[str], Path]
+) -> None:
+    runner = await started(sandbox, fake_claude(CLAUDE_CODE_VERSION))
+    written = await workspace_text(sandbox, ".spleef-native/claude-code-home/.claude/settings.json")
+    await runner.stop()
+    settings = json.loads(written)
+
+    env = settings["env"]
+    # The names Claude Code 2.1.318 reads; CLAUDE_CODE_DISABLE_TELEMETRY and its
+    # siblings are not among them.
+    for switch in (
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+        "DISABLE_FEEDBACK_COMMAND",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+    ):
+        assert env[switch] == "1", switch
+    assert env["ENABLE_TOOL_SEARCH"] == "false"
+    assert env["CLAUDE_CODE_MAX_RETRIES"] == "5"
+    assert env["CLAUDE_CODE_ATTRIBUTION_HEADER"] == "0"
+    assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in env
+    assert not any(name.startswith("ANTHROPIC_") for name in env)
+    assert settings["includeCoAuthoredBy"] is False
+    assert settings["idleCompaction"] is False
+    assert settings["skipWorkflowUsageWarning"] is True
+    # trial.versions records the shell as name@version: the configuration that ran is in it.
+    digest = hashlib.sha256(written.encode("utf-8")).hexdigest()[:12]
+    assert ClaudeCodeRunner.version.endswith(f"+cli.{CLAUDE_CODE_VERSION}.cfg.{digest}")
 
 
 async def test_rounds_share_one_headless_session(
@@ -173,7 +200,7 @@ async def test_start_refuses_a_cli_other_than_the_recorded_pin(
     sandbox: MockSandbox, fake_claude: Callable[[str], Path]
 ) -> None:
     # trial.versions records runner.version, so the pin it names must be what start enforces.
-    assert ClaudeCodeRunner.version.endswith(f"+cli.{CLAUDE_CODE_VERSION}")
+    assert f"+cli.{CLAUDE_CODE_VERSION}." in ClaudeCodeRunner.version
     with pytest.raises(RuntimeError, match=CLAUDE_CODE_VERSION):
         await started(sandbox, fake_claude("2.0.0"))
 

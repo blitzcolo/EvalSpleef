@@ -61,18 +61,20 @@ round message and runs one turn; a turn past its deadline is `timeout`. `stop()`
 kills the CLI's process group (`setsid` where available, with a plain-pid
 fallback). The `gateway_url` a runner gets is the data-plane root with `/v1`.
 
-### Claude Code (one real trial, 2026-12-06)
+### Claude Code (real trials, 2026-12-06)
 
 Run for real on local Docker with DeepSeek through the gateway's `/v1/messages`
-conversion: completed, hard gates and hidden tests passed. That run used a scratch
-copy of logic-001 allowing `in-sandbox` and an HTTPS front for the gateway (see
-PLAN.md for what that leaves unverified).
+conversion: completed, hard gates and hidden tests passed. The second run took the
+stock path: the stock logic-001 (network off, so the egress proxy lets only the
+gateway through), a plain-HTTP gateway reached through `gateway.public_url`, and the
+settings below; its egress log holds only the gateway's `POST /v1/messages`.
 
 The template installs Claude Code at a pinned release (`CLAUDE_CODE_VERSION` in
 `native_shell.py`, the same `ARG` in `templates/logic-001/Dockerfile`). `start()`
 runs `claude --version` and refuses any other release, so the version that
-`trial.versions.shell_version` records (`claude-code@0.1.0+cli.<version>`, from
-`ClaudeCodeRunner.version`) is the one that ran. Each round is one
+`trial.versions.shell_version` records
+(`claude-code@0.1.0+cli.<version>.cfg.<settings digest>`, from
+`ClaudeCodeRunner.version`) is the one that ran, with the settings it ran under. Each round is one
 `claude -p --output-format json --model <alias> --dangerously-skip-permissions`
 exec, the round message on stdin, in its own process group (the group leader's
 pid goes to `turn.pid` for `stop()`); rounds share one conversation through
@@ -85,12 +87,18 @@ Model traffic: `ANTHROPIC_BASE_URL` is the gateway origin (Claude Code appends
 `/v1/messages`), `ANTHROPIC_AUTH_TOKEN` the trial key, and every model slot
 (`ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS,FABLE}_MODEL`,
 `CLAUDE_CODE_SUBAGENT_MODEL`) names the trial's alias, so background and subagent
-calls hit the same endpoint. Side traffic is off:
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_AUTOUPDATER`,
-`DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, and
-`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` (beta request fields the protocol
-conversion does not translate); settings.json denies `WebSearch` and `WebFetch`.
-The egress proxy is still the enforcement: the sandbox can reach only the gateway.
+calls hit the same endpoint. Everything else Claude Code is told lives in the
+sandbox's `~/.claude/settings.json` (`CLAUDE_CODE_SETTINGS`): its `env` block turns
+side traffic off (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_AUTOUPDATER`,
+`DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND`), as well
+as auto-memory, tool search and beta request fields the protocol conversion does not
+translate, and bounds the client (`API_TIMEOUT_MS=900000`, `CLAUDE_CODE_MAX_RETRIES=5`
+because the gateway already retries upstream, a 240 s async-agent stall timeout, 5
+concurrent tool uses, no attribution header); `includeCoAuthoredBy`, `idleCompaction`
+are off, `skipWorkflowUsageWarning` on, and `WebSearch`/`WebFetch` are denied. Variable
+names were checked against the 2.1.318 binary. `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` is
+not in the default: it changes the shell under evaluation. The egress proxy is still
+the enforcement: the sandbox can reach only the gateway.
 
 ### Codex CLI and OpenCode (stub-only)
 

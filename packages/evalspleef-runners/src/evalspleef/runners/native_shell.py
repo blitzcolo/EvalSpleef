@@ -10,8 +10,10 @@ README.md). The ``gateway_url`` a runner receives is the data-plane root with th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
+from typing import Any
 
 from evalspleef.spi.runner import StopReason, TokenUsage
 
@@ -24,6 +26,7 @@ from .native_base import (
 )
 
 __all__ = [
+    "CLAUDE_CODE_SETTINGS",
     "CLAUDE_CODE_VERSION",
     "WORKSPACE",
     "ClaudeCodeRunner",
@@ -35,6 +38,38 @@ __all__ = [
 #: The Claude Code release the templates install (templates/*/Dockerfile pin the same
 #: version); ``ClaudeCodeRunner.start`` refuses a sandbox with any other.
 CLAUDE_CODE_VERSION = "2.1.318"
+
+#: Claude Code's own settings in the sandbox (``~/.claude/settings.json``). The env block
+#: turns side traffic, auto-memory and tool search off and bounds retries and timeouts
+#: (the gateway already retries upstream calls); the gateway URL, the trial key and the
+#: model slots stay in the process environment. Every key changes how the shell under
+#: evaluation behaves, so its digest is part of ``version``.
+CLAUDE_CODE_SETTINGS: dict[str, Any] = {
+    "env": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_FEEDBACK_COMMAND": "1",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        # Beta request fields the gateway's protocol conversion does not translate.
+        "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+        "ENABLE_TOOL_SEARCH": "false",
+        "API_TIMEOUT_MS": "900000",
+        "CLAUDE_CODE_MAX_RETRIES": "5",
+        "CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS": "240000",
+        "CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY": "5",
+        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+    },
+    "includeCoAuthoredBy": False,
+    "idleCompaction": False,
+    "skipWorkflowUsageWarning": True,
+    # WebSearch is a server-side Anthropic tool and WebFetch calls out on its own;
+    # neither may run in an evaluation sandbox.
+    "permissions": {"deny": ["WebSearch", "WebFetch"]},
+}
+_SETTINGS_JSON = json.dumps(CLAUDE_CODE_SETTINGS, indent=2, sort_keys=True)
+_SETTINGS_DIGEST = hashlib.sha256(_SETTINGS_JSON.encode("utf-8")).hexdigest()[:12]
 
 # Every model slot Claude Code may call (main loop, background/small-fast calls,
 # subagents) points at the trial's model alias, so no request names another model.
@@ -70,7 +105,7 @@ class ClaudeCodeRunner(NativeShellRunner):
     required_protocol = "anthropic_messages"
     cli = "claude"
     cli_version = CLAUDE_CODE_VERSION
-    version = f"{NativeShellRunner.version}+cli.{CLAUDE_CODE_VERSION}"
+    version = f"{NativeShellRunner.version}+cli.{CLAUDE_CODE_VERSION}.cfg.{_SETTINGS_DIGEST}"
 
     def __init__(self, *, clock: Clock | None = None, cli: str | None = None) -> None:
         super().__init__(clock=clock, cli=cli)
@@ -86,21 +121,10 @@ class ClaudeCodeRunner(NativeShellRunner):
             "ANTHROPIC_BASE_URL": _origin(self._gateway_url),
             "ANTHROPIC_AUTH_TOKEN": self._trial_key,
             **dict.fromkeys(_CLAUDE_MODEL_VARS, self._model_alias),
-            # Auto-update, telemetry, error reporting and feedback calls are off; the
-            # explicit variables keep that true if the umbrella switch changes meaning.
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            "DISABLE_AUTOUPDATER": "1",
-            "DISABLE_TELEMETRY": "1",
-            "DISABLE_ERROR_REPORTING": "1",
-            # Beta request fields the gateway's protocol conversion does not translate.
-            "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         }
 
     def config_files(self) -> dict[str, str]:
-        # WebSearch is a server-side Anthropic tool and WebFetch calls out on its own;
-        # neither may run in an evaluation sandbox.
-        settings = {"permissions": {"deny": ["WebSearch", "WebFetch"]}}
-        return {f"{self._home}/.claude/settings.json": json.dumps(settings, indent=2)}
+        return {f"{self._home}/.claude/settings.json": _SETTINGS_JSON}
 
     async def _launch(self) -> None:
         """No daemon: check the installed CLI is the pinned release ``trial.versions`` names."""
