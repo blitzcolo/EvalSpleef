@@ -8,6 +8,8 @@ Start with `PLAN.md` for what is built and how each part was verified, `AGENTS.m
 
 ## Set up
 
+New here? Follow `QUICKSTART.md` for one graded trial on logic-001 with an OpenAI-compatible model. `CHANGELOG.md` is the 0.1.0 internal test release's supported matrix and known limits.
+
 ```bash
 uv sync --all-packages --all-extras      # Python 3.12, whole workspace
 git config core.hooksPath .githooks      # once per clone: enables the commit-msg hook
