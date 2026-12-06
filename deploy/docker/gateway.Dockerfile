@@ -20,8 +20,9 @@ COPY pyproject.toml uv.lock ./
 # Copy workspace packages and adapters
 COPY packages/ ./packages/
 
-# Sync virtualenv with required packages (without dev dependencies)
-RUN uv sync --frozen --no-dev --package evalspleef-gateway
+# Sync virtualenv with required packages (without dev dependencies). --no-editable: workspace
+# members must be copied into the venv, because the runtime stage does not carry /workspace.
+RUN uv sync --frozen --no-dev --no-editable --package evalspleef-gateway
 
 # --- Final Runtime Image ---
 FROM python:3.12-slim-bookworm AS runtime
