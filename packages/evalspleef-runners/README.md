@@ -73,8 +73,12 @@ on the official Anthropic API behind the gateway (an `anthropic_messages` route)
 completed with hard gates and 7/7 hidden tests passed and only the gateway in the
 egress log.
 
-The template installs Claude Code at a pinned release (`CLAUDE_CODE_VERSION` in
-`native_shell.py`, the same `ARG` in `templates/logic-001/Dockerfile`). `start()`
+Claude Code lives in its own template layer, so packs run by other shells do not carry
+it: `spleef templates build --env <env> --layer claude-code` builds
+`templates/shells/claude-code` on the environment's build, and the planner gives
+claude-code cells that layered template (`ClaudeCodeRunner.template_layer`). The layer
+installs a pinned release (`CLAUDE_CODE_VERSION` in `native_shell.py`, the same `ARG` in
+the layer's Dockerfile). `start()`
 runs `claude --version` and refuses any other release, so the version that
 `trial.versions.shell_version` records
 (`claude-code@0.1.0+cli.<version>.cfg.<settings digest>`, from

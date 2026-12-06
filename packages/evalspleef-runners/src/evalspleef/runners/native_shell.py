@@ -37,8 +37,8 @@ __all__ = [
     "OpenCodeRunner",
 ]
 
-#: The Claude Code release the templates install (templates/*/Dockerfile pin the same
-#: version); ``ClaudeCodeRunner.start`` refuses a sandbox with any other.
+#: The Claude Code release the claude-code template layer installs (templates/shells/
+#: claude-code/Dockerfile pins the same version); ``ClaudeCodeRunner.start`` refuses any other.
 CLAUDE_CODE_VERSION = "2.1.318"
 
 #: Claude Code's own settings in the sandbox (``~/.claude/settings.json``). The env block
@@ -121,6 +121,7 @@ class ClaudeCodeRunner(NativeShellRunner):
     required_protocol = "anthropic_messages"
     cli = "claude"
     cli_version = CLAUDE_CODE_VERSION
+    template_layer = "claude-code"
     settings: ClassVar[dict[str, Any]] = CLAUDE_CODE_SETTINGS
     version = _claude_version(CLAUDE_CODE_SETTINGS)
 
@@ -158,7 +159,9 @@ class ClaudeCodeRunner(NativeShellRunner):
             detail = result.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(
                 f"{self.cli} in the sandbox is {found or 'unavailable'}, the runner pins "
-                f"{self.cli_version}" + (f": {detail}" if detail else "")
+                f"{self.cli_version}; the agent template needs the {self.template_layer} layer "
+                f"(spleef templates build --env <env> --layer {self.template_layer})"
+                + (f": {detail}" if detail else "")
             )
 
     def next_turn_argv(self, message_file: str) -> list[str]:
