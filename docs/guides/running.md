@@ -96,6 +96,26 @@ bounded budget (30 minutes by default) and retries, so a busy carrier delays a b
 instead of invalidating trials. Size the limit to the carrier's concurrent-sandbox
 capacity — for a hostd carrier, its providers' own caps.
 
+#### Dial-out hosts (`spleef-hostd`)
+
+A host behind NAT runs `spleef-hostd` and dials out; `spleef batch run` serves the hostd-gateway for the length of the run when providers.yaml has a `hostd_gateway` section:
+
+```yaml
+hostd_gateway:
+  listen: 0.0.0.0
+  registration_port: 7443
+  gateway_port: 7444
+  server_names: [gateway.example]
+  ca_cert_file: /etc/spleef/hostd-ca.pem
+  ca_key_ref: vault://hostd/ca-key                    # SecretRef
+  enrollment: {mini-01: vault://hostd/enroll/mini-01} # one-time, honoured until the host registers
+  connect_timeout_s: 60                               # batch run waits this long for its hosts
+sandbox_instances:
+  mini-docker: {adapter: remote, config: {host_id: mini-01, provider: docker}}
+```
+
+Start `spleef-hostd` at any time: with no batch running it retries registration and its tunnel with backoff. The host registry is persisted (`spleef hosts list` from any process; `spleef hosts drain` reaches the daemon at its next heartbeat). Other commands (`batch plan`, `batch freeze`, `providers check`) cannot reach a dial-out host and warn instead.
+
 ### `batch.yaml`: the batch
 
 Models (slugs), the agent shell, task patterns, `epochs` (two or more to rank a cell), `budget.max_total_usd`, the endpoint policy (warm before, sleep or terminate after), the judge panel, and the pricing table version. See `config/examples/batch.yaml`.
@@ -194,7 +214,8 @@ Prompts come from a seeded generator (`--seed`, random when unset, always record
 
 - `spleef trials list --batch-id <id>`: state, validity and latest grade of every trial.
 - `spleef trials resolve`: record a human decision for a trial waiting in the manual queue.
-- `spleef trials expire-paused --batch-id <id>`: invalidate trials paused for a human for more than 30 minutes.
+- `spleef trials resume --batch-id B --trial-id T --reviewer R --reason '...' --batch batch.yaml`: a trial paused in verification (no judge panel configured, judges failed or disagreed) is verified again on the evidence kept at the pause, in a fresh verifier sandbox from the same template, with the judge panel of `--batch`, and graded. It is refused when the kept evidence changed; it must run on the machine that ran the batch (the evidence lives under the state directory, `retained/`).
+- `spleef trials expire-paused --batch-id <id>`: invalidate trials a human interrupted while running and did not resume within 30 minutes. A trial paused in verification never expires; it waits for `resume`, `resolve` or `void`.
 - `spleef trials regrade` / `spleef trials void`: regrade from the recorded inputs, or take a trial out of the leaderboard.
 - `spleef trials resolve` / `regrade` / `void` take `--batch-id` alongside `--trial-id`: the trial id format does not include the batch, so one store can hold the same trial id under several batches (a rerun of the same config), and the operator commands act on exactly one batch's trial.
 
@@ -214,7 +235,8 @@ spleef service serve --models config/models.yaml --providers config/providers.ya
 | project | 15 s | folds batch lifecycle events (`batch freeze` / `batch run` record Draft -> Frozen -> Running -> Graded) into the `batch_state` table; raises quota alerts from `budget.threshold` and carrier quota incidents, and frequent cold-start alerts (3 within an hour) |
 | expire-tickets | 5 min | assisted deploy tickets open for 24 h fail their endpoint |
 | refresh-endpoints | 60 s | API-mode deployments the provider reports ready move deploying -> verifying (then run `models probe`) |
-| expire-paused | 60 s | trials paused for a human past `--max-pause-s` (1800) become invalid, as `trials expire-paused` |
+| expire-paused | 60 s | trials interrupted while running and paused past `--max-pause-s` (1800) become invalid, as `trials expire-paused`; pauses from verification are left in the manual queue |
+| hosts-lost | 15 s | dial-out hosts whose persisted heartbeat is older than 60 s are marked `lost` with a `host.lost` event; their trials belong to the batch run that owns them, which fails them itself |
 | reap | `--reap-interval-s` (600) | `reap(labels={batch})` on every carrier for every known batch; sandboxes older than `--orphan-after-s` (4200) or past their TTL are destroyed, each one a `sandbox.orphan.reaped` event plus an alert |
 | health | 60 s | one `max_tokens=1` request per endpoint of a Running batch (a sleeping endpoint that answers becomes warm again) and the idle-spin alert |
 | scan | 60 s | alerts for active hosts without a hostd heartbeat for 120 s and HF tokens expired or expiring within 14 days |

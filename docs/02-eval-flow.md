@@ -89,15 +89,15 @@ Draft ──▶ Frozen ──▶ Running ──▶ Graded ──▶ Audited ─�
 | leased | failed_infra | 预检失败且重试 3 次仍失败 | — | 释放租约；按第 8 节重试 |
 | running | observing | Agent 停止 | 停止原因已记录 | 冻结沙箱；启动观察 |
 | running | failed_infra | 外壳/网关/SSH 基础设施异常 | 非模型原因，且重试策略允许 | 释放租约；按第 8 节重试 |
-| running | paused_manual | 人工中断 | — | 保留沙箱 ≤30 min，超时转 invalid |
+| running | paused_manual | 人工中断 | — | 保留沙箱与 Agent 会话 ≤30 min（trial 密钥与沙箱寿命同步顺延，暂停期间不计墙钟预算），超时转 invalid（P5）；载体、网关或外壳无法保证时拒绝暂停（PolicyNotEnforceable）。只有运行该批次的进程执行该转移，其他进程以 `pause_requested`/`resume_requested` 请求 |
 | observing | awaiting_feedback | 观察完成且未达终态 | 预算剩余、轮数未满、缺陷清单需要反馈 | 生成缺陷快照 |
 | observing | verifying | 观察完成且达终态 | 硬门槛全过 / 预算耗尽 / 作弊命中 / 轮数用尽 / 不可继续 | 记录终态原因 |
 | awaiting_feedback | running | 反馈已发送 | 泄露检查通过 + 未达预算 | 计一轮反馈；开启下一轮 |
 | awaiting_feedback | verifying | 反馈无法生成（3 次泄露重写仍失败） | — | 记 `feedback_blocked`，按未通过判分 |
 | verifying | scored | 隐藏测试 + 裁判完成，grade 已算 | 所有检查有结论 | 写 grade v1；计费结算 |
-| verifying | paused_manual | 验证不稳定 / 裁判不可用 / 一致性低 | 重试与重判策略已穷尽 | 转人工队列 |
+| verifying | paused_manual | 验证不稳定 / 裁判不可用 / 一致性低 | 重试与重判策略已穷尽 | 转人工队列；保留已净化的候选产物及逐文件摘要供人工恢复；**不自动超时**，只能由人工恢复、判定或作废结束 |
 | verifying | failed_infra | 验证沙箱起不来 | 重试 3 次失败 | 释放租约；重跑 |
-| paused_manual | running / observing / verifying | 人工恢复 | 人工给出决定 | 记录人工操作 |
+| paused_manual | running / observing / verifying | 人工恢复 | 人工给出决定 | 记录人工操作（reviewer、reason）；恢复到 verifying 时在新的验证沙箱（同一不可变模板）中对保留的产物重新验证并判分，产物有变动则拒绝恢复 |
 | paused_manual | invalid | 人工判定作废 | — | 记录原因；重跑 |
 | scored | invalid | 事后隔离审计命中 / 版本作废 | — | 触发重跑；保留记录 |
 | failed_infra | pending | 重试预算未耗尽 | — | 重新排队（最多 3 次） |
@@ -191,7 +191,7 @@ Observer 在 trial 沙箱内（只读模式）或经控制面执行：
 | P2 | 硬门槛全过且无未修复 functional/fatal 缺陷 | verifying→scored | 正常判档（P/A） |
 | P3 | 预算耗尽（轮数/墙钟/token/费用） | verifying→scored | Failed |
 | P4 | 不可继续（反馈无法生成、Agent 连续崩溃但非环境问题） | verifying→scored | Failed |
-| P5 | 人工中断 30 min 未恢复 | invalid | 无效，重跑 |
+| P5 | 运行中被人工中断（running → paused_manual）30 min 未恢复 | invalid | 无效，重跑；验证阶段转入的人工队列（裁判不可用/不确定/一致性低/无法出分）不适用 |
 
 ## 7. 预算模型
 
@@ -258,8 +258,8 @@ trial.cost.total = agent + judge + user
 | 设备掉线/VM 槽位泄漏 | environment | 摘除设备/宿主，换设备重试 | 无效 | 是 |
 | 验证脚本超时/偶发失败 | verification | 用 regrade 重判 ≤3 次；仍不稳定则题目下线修复 | 无效 | 是 |
 | 性能指标抖动 | verification | 5 次取中位数；测前检查温度与负载；阈值留余量 | 有效 | 否 |
-| 裁判超时/输出无效 | judge | 重试；仍失败进人工队列，**不静默记 0** | 待定 | 否 |
-| 裁判多次采样一致性低 | judge | 进人工队列 | 待定 | 否 |
+| 裁判超时/输出无效 | judge | 重试；仍失败进人工队列，**不静默记 0、不自动作废**，待人工恢复（`trials resume`）或判定 | 待定 | 否 |
+| 裁判多次采样一致性低 | judge | 进人工队列，不自动作废，待人工恢复或判定 | 待定 | 否 |
 | 外壳/SDK/浏览器升级导致漂移 | version | 镜像锁版本；升级视为新一期 | 有效 | 否 |
 | 题目发现 bug | version | PATCH 复用旧 trial；MINOR 重判；MAJOR 重跑 | — | 视情况 |
 
