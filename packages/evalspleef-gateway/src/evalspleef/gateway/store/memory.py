@@ -39,6 +39,15 @@ class MemoryStore(KeyStore, UsageStore):
             if key is not None:
                 self._keys_by_id[key_id] = replace(key, revoked=True)
 
+    async def set_expiry(self, key_id: str, expires_at: str) -> StoredKey:
+        with self._lock:
+            key = self._keys_by_id.get(key_id)
+            if key is None:
+                raise KeyError(key_id)
+            updated = replace(key, expires_at=expires_at)
+            self._keys_by_id[key_id] = updated
+            return updated
+
     async def add_spend(self, key_id: str, *, cost_usd: float, tokens: int) -> StoredKey:
         with self._lock:
             key = self._keys_by_id.get(key_id)

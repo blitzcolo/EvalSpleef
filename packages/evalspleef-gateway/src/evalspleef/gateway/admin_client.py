@@ -54,6 +54,20 @@ class InProcessGatewayAdmin(GatewayAdmin):
     async def revoke_key(self, key_id: str) -> None:
         await self._state.revoke_key(key_id)
 
+    supports_key_extension = True
+
+    async def extend_key(self, key_id: str, *, expires_at: str) -> TrialKey:
+        stored = await self._state.extend_key(key_id, expires_at=expires_at)
+        return TrialKey(
+            key_id=stored.key_id,
+            secret="",
+            trial_id=stored.trial_id,
+            endpoint_id=stored.endpoint_id,
+            max_budget_usd=stored.max_budget_usd,
+            max_tokens=stored.max_tokens,
+            expires_at=stored.expires_at,
+        )
+
     async def usage(self, trial_id: str) -> list[UsageRecord]:
         return await self._state.usage_for(trial_id)
 
@@ -176,6 +190,26 @@ class HttpGatewayAdmin(GatewayAdmin):
             f"{self._base_url}/admin/keys/{key_id}", headers=self._headers()
         )
         await self._raise_for_status(response)
+
+    supports_key_extension = True
+
+    async def extend_key(self, key_id: str, *, expires_at: str) -> TrialKey:
+        response = await self._client.post(
+            f"{self._base_url}/admin/keys/{key_id}/extend",
+            json={"expires_at": expires_at},
+            headers=self._headers(),
+        )
+        await self._raise_for_status(response)
+        data = response.json()
+        return TrialKey(
+            key_id=str(data["key_id"]),
+            secret="",
+            trial_id=str(data["trial_id"]),
+            endpoint_id=str(data["endpoint_id"]),
+            max_budget_usd=float(data["max_budget_usd"]),
+            max_tokens=int(data["max_tokens"]),
+            expires_at=str(data["expires_at"]),
+        )
 
     async def usage(self, trial_id: str) -> list[UsageRecord]:
         response = await self._client.get(

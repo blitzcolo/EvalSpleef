@@ -10,6 +10,7 @@ asks for: ``record_usage`` costs a served request from the frozen price of its r
 from __future__ import annotations
 
 import secrets as _secrets
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from evalspleef.spi.gateway import (
@@ -101,6 +102,23 @@ class InMemoryGatewayAdmin(GatewayAdmin):
         self._keys_by_secret[key.secret] = key
         self._secrets_by_key_id[key.key_id] = key.secret
         return key
+
+    supports_key_extension = True
+
+    async def extend_key(self, key_id: str, *, expires_at: str) -> TrialKey:
+        """Move a live key's expiry later; ``TrialKeyRejected`` for a revoked or unknown key."""
+        secret = self._secrets_by_key_id.get(key_id)
+        if secret is None or secret in self._revoked:
+            raise TrialKeyRejected(f"key {key_id} is revoked or unknown")
+        key = self._keys_by_secret[secret]
+        if _parse_instant(expires_at) > _parse_instant(key.expires_at):
+            key = replace(key, expires_at=expires_at)
+            self._keys_by_secret[secret] = key
+        return key
+
+    def key(self, key_id: str) -> TrialKey:
+        """The key as it stands now, for assertions."""
+        return self._keys_by_secret[self._secrets_by_key_id[key_id]]
 
     async def revoke_key(self, key_id: str) -> None:
         """Idempotent: revoking a missing or already-revoked key succeeds."""

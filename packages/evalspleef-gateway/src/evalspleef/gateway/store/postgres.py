@@ -98,6 +98,17 @@ class PostgresStore(KeyStore, UsageStore):
         async with self._connection.cursor() as cursor:
             await cursor.execute("UPDATE keys SET revoked = TRUE WHERE key_id = %s", (key_id,))
 
+    async def set_expiry(self, key_id: str, expires_at: str) -> StoredKey:
+        async with self._connection.cursor() as cursor:
+            await cursor.execute(
+                "UPDATE keys SET expires_at = %s WHERE key_id = %s RETURNING " + KEY_COLUMNS,
+                (expires_at, key_id),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise KeyError(key_id)
+            return key_from_row(row)
+
     async def add_spend(self, key_id: str, *, cost_usd: float, tokens: int) -> StoredKey:
         async with self._connection.cursor() as cursor:
             await cursor.execute(

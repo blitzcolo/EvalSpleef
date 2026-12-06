@@ -46,6 +46,7 @@ GATEWAY_VERSION_HEADER = "x-spleef-gateway-version"
 
 EVENT_KEY_ISSUED = "key.issued"
 EVENT_KEY_REVOKED = "key.revoked"
+EVENT_KEY_EXTENDED = "key.extended"
 EVENT_REQUEST_COMPLETED = "request.completed"
 EVENT_BUDGET_REJECTED = "budget.rejected"
 EVENT_ENDPOINT_COLD_START = "endpoint.cold_start"
@@ -306,6 +307,25 @@ class GatewayState:
         await self.key_store.set_revoked(key_id)
         await self._emit(EVENT_KEY_REVOKED, key_id=key_id, trial_id=stored.trial_id)
         return True
+
+    async def extend_key(self, key_id: str, *, expires_at: str) -> StoredKey:
+        """Move a live key's expiry to ``expires_at``, never earlier, for a paused trial.
+
+        The binding, the budgets and the secret stay as issued; ``key.extended`` is the audit.
+        Raises ``KeyError`` for a key that is unknown or already revoked.
+        """
+        stored = await self.key_store.key_by_id(key_id)
+        if stored is None or stored.revoked:
+            raise KeyError(key_id)
+        parsed = datetime.fromisoformat(expires_at)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        if is_expired(stored.expires_at, parsed.timestamp()):
+            stored = await self.key_store.set_expiry(key_id, expires_at)
+            await self._emit(
+                EVENT_KEY_EXTENDED, key_id=key_id, trial_id=stored.trial_id, expires_at=expires_at
+            )
+        return stored
 
     async def _lock_for(self, key_id: str) -> asyncio.Lock:
         async with self._key_locks_guard:

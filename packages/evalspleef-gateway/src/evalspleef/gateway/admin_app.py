@@ -95,6 +95,12 @@ class IssueKeyIn(BaseModel):
     expires_at: str
 
 
+class ExtendKeyIn(BaseModel):
+    """JSON body of ``POST /admin/keys/{key_id}/extend``; the new expiry, never earlier."""
+
+    expires_at: str
+
+
 def _route_to_json(route: UpstreamRoute) -> dict[str, Any]:
     result = asdict(route)
     result["protocol"] = route.protocol
@@ -165,6 +171,28 @@ def create_admin_app(state: GatewayState, admin_token: str) -> FastAPI:
         _authorize(request)
         await state.revoke_key(key_id)
         return Response(status_code=204)
+
+    @app.post("/admin/keys/{key_id}/extend")
+    async def extend_key(key_id: str, body: ExtendKeyIn, request: Request) -> Response:
+        _authorize(request)
+        try:
+            stored = await state.extend_key(key_id, expires_at=body.expires_at)
+        except KeyError:
+            raise HTTPException(
+                status_code=404, detail=f"unknown or revoked key: {key_id}"
+            ) from None
+        # Key material is never returned: the extension changes the expiry alone.
+        return JSONResponse(
+            {
+                "key_id": stored.key_id,
+                "secret": "",
+                "trial_id": stored.trial_id,
+                "endpoint_id": stored.endpoint_id,
+                "max_budget_usd": stored.max_budget_usd,
+                "max_tokens": stored.max_tokens,
+                "expires_at": stored.expires_at,
+            }
+        )
 
     @app.get("/admin/usage")
     async def usage(trial_id: str, request: Request) -> Response:

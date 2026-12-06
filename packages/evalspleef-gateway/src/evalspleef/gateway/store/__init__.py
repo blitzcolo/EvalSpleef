@@ -54,6 +54,11 @@ class KeyStore:
     async def set_revoked(self, key_id: str) -> None:
         raise NotImplementedError
 
+    async def set_expiry(self, key_id: str, expires_at: str) -> StoredKey:
+        """Move a live key's expiry; returns the updated key. Raises ``KeyError`` when it
+        does not exist."""
+        raise NotImplementedError
+
     async def add_spend(self, key_id: str, *, cost_usd: float, tokens: int) -> StoredKey:
         """Atomically add spent cost and tokens; returns the updated key.
 

@@ -114,6 +114,21 @@ class SqliteStore(KeyStore, UsageStore):
 
         await self._run(op)
 
+    async def set_expiry(self, key_id: str, expires_at: str) -> StoredKey:
+        def op() -> StoredKey:
+            self._connection.execute(
+                "UPDATE keys SET expires_at = ? WHERE key_id = ?", (expires_at, key_id)
+            )
+            self._connection.commit()
+            row = self._connection.execute(
+                f"SELECT {KEY_COLUMNS} FROM keys WHERE key_id = ?", (key_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(key_id)
+            return key_from_row(row)
+
+        return await self._run(op)
+
     async def add_spend(self, key_id: str, *, cost_usd: float, tokens: int) -> StoredKey:
         def op() -> StoredKey:
             row = self._connection.execute(
