@@ -42,6 +42,8 @@ func TestWindowsServiceSelfUpdateWithARunningJob(t *testing.T) {
 	counter, release, script := filepath.Join(work, "counter"), filepath.Join(work, "release"), filepath.Join(work, "job.cmd")
 	batch := "@echo off\r\necho start\r\necho run>>\"" + counter + "\"\r\n:wait\r\nif not exist \"" + release +
 		"\" (\r\n  ping -n 2 127.0.0.1 >nul\r\n  goto wait\r\n)\r\nfor /l %%i in (1,1,2000) do echo line-%%i\r\n"
+	// Whatever the outcome, no shim or job process outlives the test.
+	t.Cleanup(func() { ts.killStrays(t) })
 	if err := c.WriteFile(ctx, "script-1", script, []byte(batch)); err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -146,4 +148,82 @@ func openTestService(t *testing.T) (*mgr.Mgr, *mgr.Service) {
 		t.Fatal(err)
 	}
 	return m, s
+}
+
+// killStrays terminates every process that runs from the test's directory except the service
+// itself: the shims (also those still running from a binary a self-update moved aside), and
+// everything they started.
+func (ts *testService) killStrays(t *testing.T) {
+	t.Helper()
+	var service uint32
+	if m, s := openTestServiceIfAny(); s != nil {
+		if st, err := s.Query(); err == nil {
+			service = st.ProcessId
+		}
+		s.Close()
+		m.Disconnect()
+	}
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		t.Errorf("process snapshot: %v", err)
+		return
+	}
+	defer windows.CloseHandle(snap)
+	parent := map[uint32]uint32{}
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	for err = windows.Process32First(snap, &pe); err == nil; err = windows.Process32Next(snap, &pe) {
+		parent[pe.ProcessID] = pe.ParentProcessID
+	}
+	prefix := strings.ToLower(ts.base) + string(os.PathSeparator)
+	kill := map[uint32]bool{}
+	for pid := range parent {
+		if pid != service && strings.HasPrefix(strings.ToLower(imagePath(pid)), prefix) {
+			kill[pid] = true
+		}
+	}
+	for grew := true; grew; {
+		grew = false
+		for pid, ppid := range parent {
+			if kill[ppid] && !kill[pid] && pid != service {
+				kill[pid], grew = true, true
+			}
+		}
+	}
+	for pid := range kill {
+		if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid); err == nil {
+			_ = windows.TerminateProcess(h, 1)
+			windows.CloseHandle(h)
+		}
+	}
+	if len(kill) > 0 {
+		t.Logf("killed stray processes %v", kill)
+	}
+}
+
+func openTestServiceIfAny() (*mgr.Mgr, *mgr.Service) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return nil, nil
+	}
+	s, err := m.OpenService(testServiceName)
+	if err != nil {
+		m.Disconnect()
+		return nil, nil
+	}
+	return m, s
+}
+
+func imagePath(pid uint32) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:n])
 }

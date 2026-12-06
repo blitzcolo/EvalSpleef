@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -101,8 +102,20 @@ func TestSelfUpdateWithARunningJob(t *testing.T) {
 	if err := os.Mkdir(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	counter, release := filepath.Join(work, "counter"), filepath.Join(work, "release")
-	script := fmt.Sprintf(`echo start; echo run >> %s; while [ ! -e %s ]; do sleep 0.1; done; i=1; while [ $i -le 2000 ]; do echo line-$i; i=$((i+1)); done`, counter, release)
+	counter, release, jobPID := filepath.Join(work, "counter"), filepath.Join(work, "release"), filepath.Join(work, "job.pid")
+	// Whatever the outcome, the job must not outlive the test. The shim made the job's shell the
+	// leader of a new session, so killing that process group ends the job, and the shim exits
+	// once every writer of its pipes is gone.
+	t.Cleanup(func() {
+		b, err := os.ReadFile(jobPID)
+		if err != nil {
+			return
+		}
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+	})
+	script := fmt.Sprintf(`echo $$ > %s; echo start; echo run >> %s; while [ ! -e %s ]; do sleep 0.1; done; i=1; while [ $i -le 2000 ]; do echo line-$i; i=$((i+1)); done`, jobPID, counter, release)
 	type execResult struct {
 		ev  client.JobEvent
 		err error

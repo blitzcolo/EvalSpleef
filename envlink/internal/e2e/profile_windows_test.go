@@ -98,6 +98,11 @@ func killShimMidJob(t *testing.T, ctx context.Context, c *client.Client, running
 			break
 		}
 	}
+	// running is reported once the shim is launched, before it logs the account on; output from
+	// the command proves the logon (and any profile load a shim would make) has happened.
+	if _, err := c.ReadOutput(ctx, "long-1", "out", 1); err != nil {
+		t.Fatal(err)
+	}
 	shims := childProcesses(t, agentPID)
 	if len(shims) == 0 {
 		t.Fatal("no shim runs under the agent")
