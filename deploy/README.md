@@ -64,7 +64,7 @@ Start the services in detached mode:
 docker compose -f deploy/compose/docker-compose.yml up -d
 ```
 
-MinIO is not needed for a batch; start a subset by name (`up -d postgres gateway control egress otel-collector`) when its image is unavailable.
+MinIO is not needed for a batch; start a subset by name (`up -d postgres gateway control egress otel-collector`) when its image is unavailable. MinIO stopped publishing community images in October 2025 (`minio/minio` and `quay.io/minio/minio` no longer pull), so the stack pins `pgsty/minio`, a community build of the same server from source that ships `mc` for the healthcheck.
 
 ### 3. Run a batch through the stack
 
@@ -183,6 +183,5 @@ helm install evalspleef deploy/helm/evalspleef/ -f custom-values.yaml
 ### Not Verified on a Real Host
 - Helm CLI (`helm lint` / `helm template`) was not installed on the workstation environment; Helm template rendering and Kubernetes resource syntax were validated through an automated Python parsing script.
 - The full multi-container stack was not run with live external endpoints (Novita/OpenAI/Anthropic) as this is a build and manifest configuration task.
-- `hostd.Dockerfile` was not built. `gateway.Dockerfile` needs `uv.lock` regenerated after PyYAML was declared as a gateway dependency; until then the built gateway image fails to import `yaml`.
-- The pinned `minio/minio` image can no longer be pulled from Docker Hub.
+- `hostd.Dockerfile` was not built.
 - `DOCKER_GID` on a Linux host (only Docker Desktop was exercised).
