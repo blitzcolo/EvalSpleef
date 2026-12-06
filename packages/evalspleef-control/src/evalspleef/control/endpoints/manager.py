@@ -582,7 +582,15 @@ class EndpointManager:
                 model_name=name,
                 declared_context_tokens=spec.declared_context_tokens,
                 declared_max_output_tokens=spec.declared_max_output_tokens,
-                expected_models=frozenset(m for m in (handle.upstream_model, name) if m),
+                expected_models=frozenset(
+                    m
+                    for m in (
+                        handle.upstream_model,
+                        name,
+                        *spec.deployment.params.get("response_model_aliases", ()),
+                    )
+                    if m
+                ),
             ),
             request_timeout_s=request_timeout_override(spec.deployment.params),
         )

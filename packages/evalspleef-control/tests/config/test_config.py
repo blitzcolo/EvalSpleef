@@ -243,6 +243,21 @@ def test_probe_timeout_must_be_a_positive_number(tmp_path: Path, bad: str) -> No
     assert "probe_timeout_s" in str(excinfo.value)
 
 
+@pytest.mark.parametrize("bad", ["routed-name", "[]x", "['']", "[1]"])
+def test_response_model_aliases_must_be_a_list_of_names(tmp_path: Path, bad: str) -> None:
+    path = _write(
+        tmp_path,
+        "models.yaml",
+        MODELS_YAML.replace(
+            "      params:\n        gpu_type: H100-SXM-80GB",
+            f"      params:\n        response_model_aliases: {bad}\n        gpu_type: H100-SXM-80GB",
+        ),
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        load_models(path)
+    assert "response_model_aliases" in str(excinfo.value) or "models[0]" in str(excinfo.value)
+
+
 def test_judge_retry_attempts_is_kept_for_the_judge_client(tmp_path: Path) -> None:
     path = _write(
         tmp_path,

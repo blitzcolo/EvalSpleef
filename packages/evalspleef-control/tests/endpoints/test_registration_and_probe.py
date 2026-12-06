@@ -128,6 +128,21 @@ async def test_failed_probe_removes_the_route_and_a_reprobe_recovers(
     await world.assert_row_matches_log(endpoint_id)
 
 
+async def test_a_declared_response_model_alias_passes_the_identity_probe(
+    make_world: MakeWorld, spec_factory: SpecFactory
+) -> None:
+    # A router answers under another name than the one requested (no vendor prefix, no date).
+    world = await make_world(mode="external", reported_model="routed-name")
+    handle = await world.manager.register(
+        spec_factory(params={"response_model_aliases": ["routed-name"]})
+    )
+
+    report = await world.manager.probe(handle.endpoint_id)
+
+    assert report.capabilities.identity_ok
+    assert (await world.manager.get(handle.endpoint_id)).state is EndpointState.READY
+
+
 async def test_judge_role_needs_structured_output_but_target_does_not(
     make_world: MakeWorld, spec_factory: SpecFactory
 ) -> None:

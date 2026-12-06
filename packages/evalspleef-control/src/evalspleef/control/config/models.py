@@ -148,6 +148,22 @@ class DeploymentConfig(BaseModel):
 
     @field_validator("params")
     @classmethod
+    def _response_model_aliases(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # A control-plane key: other names the upstream may report in the response ``model``
+        # field (routers rename models), accepted by the identity probe P-14.
+        aliases = value.get("response_model_aliases")
+        if aliases is None:
+            return value
+        if not isinstance(aliases, list) or not all(
+            isinstance(alias, str) and alias for alias in aliases
+        ):
+            raise ValueError(
+                f"response_model_aliases must be a list of non-empty strings, got {aliases!r}"
+            )
+        return value
+
+    @field_validator("params")
+    @classmethod
     def _judge_retry_attempts(cls, value: dict[str, Any]) -> dict[str, Any]:
         # A control-plane key sizing the judge client's retry budget.
         attempts = value.get("judge_retry_attempts")
