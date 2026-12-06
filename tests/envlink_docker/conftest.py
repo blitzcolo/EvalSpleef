@@ -15,6 +15,7 @@ object carries ``spleef.qa=envlink-faults`` and is removed at the end of the ses
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import os
 import platform
@@ -139,8 +140,10 @@ def make_env(stack: Any) -> Iterator[Callable[..., Any]]:
 async def open_client(stack: Any) -> AsyncIterator[Callable[..., Awaitable[EnvlinkClient]]]:
     clients: list[EnvlinkClient] = []
 
-    async def open_(box: Any, session_id: str) -> EnvlinkClient:
-        client = EnvlinkClient(S.client_config(stack.pki, stack.relay.port, box.env_id, session_id))
+    async def open_(box: Any, session_id: str, **overrides: Any) -> EnvlinkClient:
+        """``overrides`` replace ``ClientConfig`` fields, for example a short ``grace_s``."""
+        config = S.client_config(stack.pki, stack.relay.port, box.env_id, session_id)
+        client = EnvlinkClient(dataclasses.replace(config, **overrides))
         clients.append(client)
         await client.attach()
         return client
