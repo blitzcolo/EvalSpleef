@@ -11,6 +11,7 @@ event log stays authoritative (AGENTS.md rule 6):
   and is scored with the human grade; a scored trial gets an overriding version.
 * ``expire_paused`` invalidates trials left paused longer than the manual
   intervention window (P5, docs/02 section 6).
+* ``close_aborted`` invalidates the trials an aborted batch run left unfinished.
 """
 
 from __future__ import annotations
@@ -240,6 +241,53 @@ class TrialOperations:
             )
             expired.append(row.trial_id)
         return expired
+
+    async def close_aborted(self, batch_id: str, *, reason: str) -> list[str]:
+        """Invalidate the trials an aborted batch run left unfinished; their ids.
+
+        The run that owned them is dead and nothing retries them (PRD B.1), so each walks
+        the legal B.2 path to ``invalid`` as an infrastructure failure whose retries are
+        exhausted: ``pending -> invalid``; ``leased``/``running``/``verifying ->
+        failed_infra -> invalid``; ``observing``/``awaiting_feedback`` end the observation
+        first (``-> verifying``); ``failed_infra -> invalid``. ``paused_manual`` waits for
+        a human or the P5 window. Settled trials are skipped, so a second call does nothing.
+        """
+        decision = evaluate_terminal(isolation_failed=True)
+        assert decision is not None
+        closed: list[str] = []
+        for row in await self.trials.list_by_batch(batch_id):
+            if row.state in (str(TrialState.SCORED), str(TrialState.INVALID)):
+                continue
+            log = await self.events.read(batch_id, trial_id=row.trial_id)
+            machine = replay_trial_machine(log, trial_id=row.trial_id)
+            if machine.state in (TrialState.SCORED, TrialState.INVALID, TrialState.PAUSED_MANUAL):
+                continue
+            path = event_path_for_terminal(machine, decision)
+            for position, event in enumerate(path):
+                before = machine.state
+                after = machine.apply(event, note=reason)
+                last = position == len(path) - 1
+                await self._emit(
+                    row,
+                    EventType.TRIAL_INVALIDATED if last else EventType.INCIDENT_OPENED,
+                    {
+                        "transition": {"event": event, "from": before.value, "to": after.value},
+                        "kind": "batch_aborted",
+                        "code": decision.code,
+                        "reason": reason,
+                        "retry": False,
+                    },
+                )
+            await self.trials.upsert(
+                replace(
+                    row,
+                    state=str(machine.state),
+                    validity=str(Validity.INVALID),
+                    updated_at=self.now(),
+                )
+            )
+            closed.append(row.trial_id)
+        return closed
 
     # -- helpers -------------------------------------------------------------------------
 

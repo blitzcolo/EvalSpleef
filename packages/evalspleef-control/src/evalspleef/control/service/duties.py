@@ -168,9 +168,14 @@ class Duties:
         The fence comes first and the log is read after it: an owner writes its move out of
         Running before it releases the lease, so a batch that finished is seen as finished.
         A Running batch with no owner lease row predates owner leases and is left alone.
+        The trials an aborted run left unfinished are invalidated right after the move, and
+        again for every batch already Aborted, so a duty that died in between catches up.
         """
         aborted = False
         for row in await self._stores.batches.list_all():
+            if row.state == BatchState.ABORTED.value:
+                await self._close_aborted(row.batch_id)
+                continue
             if row.state != BatchState.RUNNING.value:
                 continue
             owner = await self._stores.owners.get(row.batch_id)
@@ -194,20 +199,27 @@ class Duties:
             key = f"{AlertKind.BATCH_ABORTED}:{row.batch_id}:{owner.acquired_at}"
             detail = {"owner": owner.holder, "owner_lease_expired_at": lapsed}
             await self._raise([Alert(AlertKind.BATCH_ABORTED, key, row.batch_id, detail)])
+            await self._close_aborted(row.batch_id)
             aborted = True
         if aborted:
             await self.project()
 
+    async def _close_aborted(self, batch_id: str) -> None:
+        await self._operations().close_aborted(batch_id, reason="owner_lease_expired")
+
     async def expire_paused(self) -> None:
         """Invalidate trials paused for a human past the window (P5, appendix B.6)."""
-        operations = TrialOperations(
+        operations = self._operations()
+        for row in await self._stores.batches.list_all():
+            await operations.expire_paused(row.batch_id, max_pause_s=self._cfg.max_pause_s)
+
+    def _operations(self) -> TrialOperations:
+        return TrialOperations(
             events=self._stores.events,
             trials=self._stores.trials,
             grades=self._stores.grades,
             now=lambda: iso_utc(self._clock.now()),
         )
-        for row in await self._stores.batches.list_all():
-            await operations.expire_paused(row.batch_id, max_pause_s=self._cfg.max_pause_s)
 
     # -- endpoints ---------------------------------------------------------------------
 

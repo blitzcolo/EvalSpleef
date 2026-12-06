@@ -6,15 +6,68 @@ import asyncio
 
 import pytest
 
+from evalspleef.control.events import replay_trial_machine
+from evalspleef.control.probes.clock import iso_utc
 from evalspleef.control.service import ALERT_STREAM, AlertKind, BatchOwner, BatchOwnershipLost
 from evalspleef.control.service.batch_owner import owner_lease_name
 from evalspleef.control.service.leader import LeaderLease
+from evalspleef.control.store.rows import TrialRow
 from evalspleef.core.events import EventType
 
 from .conftest import BATCH, ServiceWorld
 
 OWNER = "batch-host:4242"
 TTL_S = 30.0
+
+#: Trial index -> the machine events its dead run had already recorded.
+TRIAL_HISTORIES: dict[str, tuple[str, ...]] = {
+    "t01": (),
+    "t02": ("lease", "start"),
+    "t03": ("lease", "start", "stop"),
+    "t04": ("lease", "start", "stop", "finish", "score"),
+    "t05": ("lease", "start", "pause"),
+}
+
+
+def trial_id(index: str) -> str:
+    return f"web-001.alpha.terminus.e1.{index}"
+
+
+async def trials_of_the_run(world: ServiceWorld) -> None:
+    """Trial rows and transition events as the run left them; rows mirror the log."""
+    for index, history in TRIAL_HISTORIES.items():
+        for event in history:
+            await world.append(
+                EventType.INCIDENT_OPENED, {"transition": event}, trial_id=trial_id(index)
+            )
+        log = await world.events.read(BATCH, trial_id=trial_id(index))
+        state = replay_trial_machine(log, trial_id=trial_id(index)).state
+        now = iso_utc(world.clock.now())
+        await world.stores.trials.upsert(
+            TrialRow(
+                trial_id=trial_id(index),
+                batch_id=BATCH,
+                task_id="web-001",
+                model="alpha",
+                shell="terminus",
+                state=str(state),
+                validity="pending",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+
+async def trial_states(world: ServiceWorld) -> dict[str, tuple[str, str]]:
+    """Per trial: (row state, state replayed from the log)."""
+    states = {}
+    for index in TRIAL_HISTORIES:
+        row = await world.stores.trials.get(BATCH, trial_id(index))
+        assert row is not None
+        log = await world.events.read(BATCH, trial_id=trial_id(index))
+        replayed = replay_trial_machine(log, trial_id=trial_id(index)).state
+        states[index] = (row.state, str(replayed))
+    return states
 
 
 def owner_lease(world: ServiceWorld, holder: str = OWNER) -> LeaderLease:
@@ -90,6 +143,52 @@ async def test_a_running_batch_whose_owner_lease_lapsed_is_aborted_once(
     assert aborts[0].payload["reason"] == "owner_lease_expired"
     assert await batch_state(world) == "aborted"
     assert [(a.kind, a.subject) for a in await world.alerts()] == [(AlertKind.BATCH_ABORTED, BATCH)]
+
+
+async def test_an_aborted_run_leaves_no_trial_unfinished(world: ServiceWorld) -> None:
+    await running_batch(world)
+    await trials_of_the_run(world)
+
+    world.clock.advance(TTL_S)
+    await world.duties.abort_dead()
+    await world.duties.abort_dead()
+
+    assert await trial_states(world) == {
+        "t01": ("invalid", "invalid"),
+        "t02": ("invalid", "invalid"),
+        "t03": ("invalid", "invalid"),
+        "t04": ("scored", "scored"),
+        "t05": ("paused_manual", "paused_manual"),
+    }
+    closing = [
+        (e.trial_id, e.type, e.payload["transition"]["event"])
+        for e in await world.events.read(BATCH)
+        if e.payload.get("kind") == "batch_aborted"
+    ]
+    assert closing == [
+        (trial_id("t01"), EventType.TRIAL_INVALIDATED, "invalidate"),
+        (trial_id("t02"), EventType.INCIDENT_OPENED, "fail_infra"),
+        (trial_id("t02"), EventType.TRIAL_INVALIDATED, "invalidate"),
+        (trial_id("t03"), EventType.INCIDENT_OPENED, "finish"),
+        (trial_id("t03"), EventType.INCIDENT_OPENED, "fail_infra"),
+        (trial_id("t03"), EventType.TRIAL_INVALIDATED, "invalidate"),
+    ]
+
+
+async def test_trials_of_a_batch_aborted_earlier_are_closed_on_the_next_run(
+    world: ServiceWorld,
+) -> None:
+    """A duty that died between the abort and the trial closing catches up on its next run."""
+    await running_batch(world)
+    await trials_of_the_run(world)
+    await world.move("running", "aborted")
+    await world.duties.project()
+
+    await world.duties.abort_dead()
+
+    states = await trial_states(world)
+    assert states["t02"] == ("invalid", "invalid")
+    assert states["t03"] == ("invalid", "invalid")
 
 
 async def test_a_batch_that_finished_before_its_lease_ended_is_not_aborted(
