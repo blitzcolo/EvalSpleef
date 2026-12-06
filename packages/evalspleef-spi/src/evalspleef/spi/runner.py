@@ -85,6 +85,9 @@ class AgentRunner(ABC):
 
     supports_interrupt: bool = False
     """The runner implements :meth:`interrupt` and :meth:`resume` (PRD B.2 人工中断)."""
+    template_layer: str | None = None
+    """A shell layer the agent's template must carry (``templates/shells/<layer>``, built on
+    the task's own template); ``None`` runs on the task's template as it is."""
 
     async def interrupt(self) -> None:
         """Suspend the agent with its session kept; return once it no longer acts.
