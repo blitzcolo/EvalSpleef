@@ -15,7 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from evalspleef.runners.native_shell import CLAUDE_CODE_VERSION, ClaudeCodeRunner
+from evalspleef.runners.native_shell import (
+    CLAUDE_CODE_VERSION,
+    ClaudeCodeCodeModeRunner,
+    ClaudeCodeRunner,
+)
 from evalspleef.spi.runner import RunnerBudget, StopReason, TokenUsage
 from evalspleef.testing.mock_sandbox import MockSandbox
 
@@ -218,3 +222,32 @@ async def test_stop_kills_processes_a_round_left_behind(
 
     assert (await sandbox.exec(["kill", "-0", child])).exit_code != 0
     await runner.stop()
+
+
+async def test_code_mode_is_its_own_shell_with_its_own_digest(
+    sandbox: MockSandbox, fake_claude: Callable[[str], Path]
+) -> None:
+    from importlib.metadata import entry_points
+
+    runners = {point.name: point for point in entry_points(group="evalspleef.runners")}
+    assert runners["claude-code-codemode"].load() is ClaudeCodeCodeModeRunner
+    runner = ClaudeCodeCodeModeRunner(cli=str(fake_claude(CLAUDE_CODE_VERSION)))
+    await runner.start(
+        sandbox,
+        gateway_url=GATEWAY_URL,
+        trial_key="trial-key-claude",
+        model_alias=MODEL_ALIAS,
+        instruction="unused",
+        budget=RunnerBudget(max_total_tokens=1_000_000, max_cost_usd=10.0, max_wall_clock_s=600),
+    )
+    written = await workspace_text(
+        sandbox, ".spleef-native/claude-code-codemode-home/.claude/settings.json"
+    )
+    await runner.stop()
+    env = json.loads(written)["env"]
+
+    assert env.pop("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE") == "1"
+    assert env == ClaudeCodeRunner.settings["env"]
+    digest = hashlib.sha256(written.encode("utf-8")).hexdigest()[:12]
+    assert ClaudeCodeCodeModeRunner.version.endswith(f".cfg.{digest}")
+    assert ClaudeCodeCodeModeRunner.version != ClaudeCodeRunner.version

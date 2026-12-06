@@ -18,6 +18,7 @@ dependencies = [
 [project.entry-points."evalspleef.runners"]
 terminus = "evalspleef.runners.unified_shell:UnifiedShellRunner"
 claude-code = "evalspleef.runners.native_shell:ClaudeCodeRunner"
+claude-code-codemode = "evalspleef.runners.native_shell:ClaudeCodeCodeModeRunner"
 codex-cli = "evalspleef.runners.native_shell:CodexCliRunner"
 opencode = "evalspleef.runners.native_shell:OpenCodeRunner"
 inspect = "evalspleef.runners.inspect_runner:InspectRunner"

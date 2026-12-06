@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from typing import Any
+from typing import Any, ClassVar
 
 from evalspleef.spi.runner import StopReason, TokenUsage
 
@@ -26,9 +26,11 @@ from .native_base import (
 )
 
 __all__ = [
+    "CLAUDE_CODE_CODE_MODE_SETTINGS",
     "CLAUDE_CODE_SETTINGS",
     "CLAUDE_CODE_VERSION",
     "WORKSPACE",
+    "ClaudeCodeCodeModeRunner",
     "ClaudeCodeRunner",
     "CodexCliRunner",
     "NativeShellRunner",
@@ -68,8 +70,22 @@ CLAUDE_CODE_SETTINGS: dict[str, Any] = {
     # neither may run in an evaluation sandbox.
     "permissions": {"deny": ["WebSearch", "WebFetch"]},
 }
-_SETTINGS_JSON = json.dumps(CLAUDE_CODE_SETTINGS, indent=2, sort_keys=True)
-_SETTINGS_DIGEST = hashlib.sha256(_SETTINGS_JSON.encode("utf-8")).hexdigest()[:12]
+#: The experimental code mode on top of the defaults, as its own shell slug
+#: (``claude-code-codemode``) so its results never mix with the default shell's.
+CLAUDE_CODE_CODE_MODE_SETTINGS: dict[str, Any] = {
+    **CLAUDE_CODE_SETTINGS,
+    "env": {**CLAUDE_CODE_SETTINGS["env"], "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
+}
+
+
+def _settings_json(settings: dict[str, Any]) -> str:
+    return json.dumps(settings, indent=2, sort_keys=True)
+
+
+def _claude_version(settings: dict[str, Any]) -> str:
+    digest = hashlib.sha256(_settings_json(settings).encode("utf-8")).hexdigest()[:12]
+    return f"{NativeShellRunner.version}+cli.{CLAUDE_CODE_VERSION}.cfg.{digest}"
+
 
 # Every model slot Claude Code may call (main loop, background/small-fast calls,
 # subagents) points at the trial's model alias, so no request names another model.
@@ -105,7 +121,8 @@ class ClaudeCodeRunner(NativeShellRunner):
     required_protocol = "anthropic_messages"
     cli = "claude"
     cli_version = CLAUDE_CODE_VERSION
-    version = f"{NativeShellRunner.version}+cli.{CLAUDE_CODE_VERSION}.cfg.{_SETTINGS_DIGEST}"
+    settings: ClassVar[dict[str, Any]] = CLAUDE_CODE_SETTINGS
+    version = _claude_version(CLAUDE_CODE_SETTINGS)
 
     def __init__(self, *, clock: Clock | None = None, cli: str | None = None) -> None:
         super().__init__(clock=clock, cli=cli)
@@ -124,7 +141,7 @@ class ClaudeCodeRunner(NativeShellRunner):
         }
 
     def config_files(self) -> dict[str, str]:
-        return {f"{self._home}/.claude/settings.json": _SETTINGS_JSON}
+        return {f"{self._home}/.claude/settings.json": _settings_json(self.settings)}
 
     async def _launch(self) -> None:
         """No daemon: check the installed CLI is the pinned release ``trial.versions`` names."""
@@ -198,6 +215,15 @@ class ClaudeCodeRunner(NativeShellRunner):
         if self._turns == 0:
             return None
         return f'"$(cat {self._pid_file} 2>/dev/null)"'
+
+
+class ClaudeCodeCodeModeRunner(ClaudeCodeRunner):
+    """Claude Code with ``CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`` on: a different shell under
+    evaluation, so it has its own slug and settings digest."""
+
+    name = "claude-code-codemode"
+    settings = CLAUDE_CODE_CODE_MODE_SETTINGS
+    version = _claude_version(CLAUDE_CODE_CODE_MODE_SETTINGS)
 
 
 class CodexCliRunner(NativeShellRunner):

@@ -68,6 +68,10 @@ conversion: completed, hard gates and hidden tests passed. The second run took t
 stock path: the stock logic-001 (network off, so the egress proxy lets only the
 gateway through), a plain-HTTP gateway reached through `gateway.public_url`, and the
 settings below; its egress log holds only the gateway's `POST /v1/messages`.
+Both `claude-code` and `claude-code-codemode` then ran logic-001 with Claude Sonnet 5.5
+on the official Anthropic API behind the gateway (an `anthropic_messages` route): both
+completed with hard gates and 7/7 hidden tests passed and only the gateway in the
+egress log.
 
 The template installs Claude Code at a pinned release (`CLAUDE_CODE_VERSION` in
 `native_shell.py`, the same `ARG` in `templates/logic-001/Dockerfile`). `start()`
@@ -97,7 +101,8 @@ because the gateway already retries upstream, a 240 s async-agent stall timeout,
 concurrent tool uses, no attribution header); `includeCoAuthoredBy`, `idleCompaction`
 are off, `skipWorkflowUsageWarning` on, and `WebSearch`/`WebFetch` are denied. Variable
 names were checked against the 2.1.318 binary. `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` is
-not in the default: it changes the shell under evaluation. The egress proxy is still
+not in the default: it changes the shell under evaluation, so it is its own shell,
+`claude-code-codemode` (the same settings plus that switch, its own digest). The egress proxy is still
 the enforcement: the sandbox can reach only the gateway.
 
 ### Codex CLI and OpenCode (stub-only)
