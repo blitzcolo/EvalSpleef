@@ -445,10 +445,13 @@ def make_harness(
     """
     if not SPLEEF_BIN.is_file():
         pytest.fail(f"the spleef executable is missing: {SPLEEF_BIN}")
+    events_dir = reports / "events"
+    # The log is append-only and the store under ``work`` is new: events an earlier run
+    # left in the same report directory would read as this run's history.
+    shutil.rmtree(events_dir, ignore_errors=True)
     for sub in ("cli", "events", "gateway", "tmp"):
         (reports / sub).mkdir(parents=True, exist_ok=True)
     store_path = work / "store.sqlite3"
-    events_dir = reports / "events"
     # The pristine example configuration, verbatim.
     config_dir = work / "config"
     config_dir.mkdir()
