@@ -86,7 +86,7 @@ presets:
       gdn_state_mib_per_request: 146.8
       kv_tokens_estimated: 1080000
     notes: >-
-      Sized for a KV pool of at least 1M tokens (docs/evidence/beam-1m-kv.md has the arithmetic).
+      Sized for a KV pool of at least 1M tokens.
       Radix cache off: with it on, SGLang keeps several Gated DeltaNet state slots per running
       request (about 1.8 GB per GPU for 4 requests) and the pool drops to about 1.0M; off, the
       state cache holds exactly max_running_requests slots. Prefixes are recomputed every turn.
@@ -102,7 +102,6 @@ presets:
           the prefill CUDA graphs (NCCL unhandled cuda error, 1.41 GB free).
       - date: 2026-11-09
         result: ok
-        evidence: docs/evidence/beam-1m-kv.md
         summary: >-
           These flags: KV pool 1,073,923 tokens (FP8, K and V 8.19 GB per GPU), ready about 110 s after
           the container started (weights 5.1 s from the Volume). Four ~248K-token requests resident at

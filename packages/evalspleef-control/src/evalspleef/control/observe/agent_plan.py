@@ -1,4 +1,4 @@
-"""Which agent_judge items can run, and on which carrier (PLAN.md agent_judge design).
+"""Which agent_judge items can run, and on which carrier.
 
 Items needing images stay inconclusive with a reason: the judge protocol is text-only and
 the Anthropic upstream rejects images. A carrier hosts judge sandboxes only when it

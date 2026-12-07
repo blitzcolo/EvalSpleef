@@ -1,7 +1,7 @@
 """Append-only event store for the control plane (PRD appendix B.8).
 
 The event log is authoritative; every state change must be accompanied by an
-event and database rows are projections (AGENTS.md architecture rule 6).
+event and database rows are projections.
 
 * :class:`JsonlEventStore` — one append-only file per batch, optional fsync,
   sequence numbers recoverable from the file.

@@ -1,6 +1,6 @@
 """Network faults the session must ride through: relay death, blackholes, loss, delay, partition.
 
-Cases 1, 3, 4 and 14 of the envlink P1 fault matrix (break-nat_v4.md). Every resumable case checks
+Cases 1, 3, 4 and 14 of the envlink P1 fault matrix. Every resumable case checks
 the output hash and that each command ran exactly once (a counter file the command appends to).
 See conftest for how to run.
 """

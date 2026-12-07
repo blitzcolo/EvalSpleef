@@ -1,4 +1,4 @@
-"""Execution environment facts: where a sandbox actually runs (AGENTS.md rule 8).
+"""Execution environment facts: where a sandbox actually runs.
 
 A provider reports the environment it runs sandboxes in through
 ``SandboxProvider.environment()``: the host machine, the sandbox runtime or engine,

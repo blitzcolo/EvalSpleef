@@ -1,6 +1,6 @@
 """Exec semantics across scheduler restarts and crashes, background processes, runaway output.
 
-Cases 7, 8, 9 and 15 of the envlink P1 fault matrix (break-nat_v4.md). See conftest for how to
+Cases 7, 8, 9 and 15 of the envlink P1 fault matrix. See conftest for how to
 run.
 """
 

@@ -1,7 +1,7 @@
 """The agent judge's action protocol: one JSON action per model turn.
 
 The judge talks plain chat completions, no tool-call API, so any judge route that passes
-the chat probes can serve it (PLAN.md "Design: the agent_judge component"). Every turn
+the chat probes can serve it. Every turn
 the model answers with exactly one JSON object:
 
 - ``{"action": "run", "cmd": "<shell command>"}``

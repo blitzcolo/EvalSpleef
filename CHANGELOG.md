@@ -57,7 +57,7 @@ The second internal build: Claude Code runs as the agent, trials can be paused a
 
 ## 0.1.0 (internal test release)
 
-The first build handed to a small internal group. Start with `QUICKSTART.md`; `docs/guides/running.md` is the full guide and `PLAN.md` records how every part was verified.
+The first build handed to a small internal group. Start with `QUICKSTART.md`; `docs/guides/running.md` is the full guide.
 
 ### What you can use
 

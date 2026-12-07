@@ -1,4 +1,4 @@
-"""Execution environment records: provider facts and measured guest facts (AGENTS.md rule 8).
+"""Execution environment records: provider facts and measured guest facts.
 
 Two sources, kept apart because they answer different questions:
 

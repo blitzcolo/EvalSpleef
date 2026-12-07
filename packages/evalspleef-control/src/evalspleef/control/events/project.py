@@ -1,7 +1,6 @@
 """Project trial state from the event log and verify projections against the database.
 
-The event log is authoritative and database rows are projections (AGENTS.md
-architecture rule 6). :func:`project_trial_state` replays a
+The event log is authoritative and database rows are projections. :func:`project_trial_state` replays a
 :class:`evalspleef.core.state.TrialMachine` from a trial's events, and
 :func:`verify_projection` checks that the relational ``trial`` table agrees with
 that replay for a whole batch. A trial row whose state has no backing events is

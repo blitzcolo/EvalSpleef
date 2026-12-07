@@ -1,7 +1,7 @@
 """Keep the engine log of a paid endpoint at teardown, without credentials in it.
 
 The log is fetched before the provider tears the endpoint down, redacted of every secret value
-the endpoint was configured with (AGENTS.md rule 5) and written under the state directory. The
+the endpoint was configured with and written under the state directory. The
 outcome is returned as a plain mapping for the retire event payload. A failed fetch is recorded
 there, never raised: teardown stops paid compute and must not wait on a log.
 """

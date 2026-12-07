@@ -1,7 +1,7 @@
 # envlink protocol, version 1
 
 envlink lets an evaluation process control an environment that sits behind NAT and survive
-broken connections without the caller noticing. It implements `docs/design/break-nat_v4.md` (the design): an env-agent inside the environment and
+broken connections without the caller noticing. An env-agent inside the environment and
 the evaluation-side SDK both dial out to a relay; sessions, sequence numbers, acknowledgements,
 idempotent commands and on-disk jobs make a dropped connection look like a slow call.
 
@@ -88,7 +88,7 @@ Ed25519 over the ASCII bytes of the first part. The payload:
   variable or a file only E's account can read), never baked into an image. Its lifetime is the
   trial's lifetime plus a margin, at most 24 hours. It is scoped to its `env_id`, so a leaked
   token reaches nothing but that environment's own session. This is the "short-lived,
-  environment-scoped credential" AGENTS.md rule 5 allows.
+  environment-scoped credential" the repository rules allow.
 - R rejects a token whose `exp` is not after R's clock, whose `iat` is more than 300 s ahead of
   it, or whose signature does not verify.
 
@@ -302,7 +302,7 @@ Every E-to-C control frame carries `state_rev`.
 
 ### 5.4 Commands
 
-Rules for `exec` (they follow break-nat_v4.md mechanism 4):
+Rules for `exec`:
 
 - A new `rid`: E writes the intent record, takes the exclusive lock `meta/jobs/<rid>.lock`, then
   starts the shim, which inherits the lock and writes the start marker before it starts the

@@ -1,7 +1,6 @@
 """Inference performance metrics from raw per-request samples.
 
-Definitions follow PLAN.md "Design: inference performance metrics in every report". Every
-number here is a pure function of the stored raw samples (no clock, no randomness), so a
+Every number here is a pure function of the stored raw samples (no clock, no randomness), so a
 benchmark or a batch can be recomputed from its raw record the way a grade is regraded.
 
 Units: times in seconds on one monotonic clock per sample set, throughput in tokens per
@@ -15,7 +14,7 @@ samples (the gateway, the benchmark client) applies that rule; this module only 
 recorded times.
 
 Percentiles interpolate linearly between closest ranks (the convention of the client-side
-check scripts behind ``docs/evidence/beam-1m-kv.md``).
+benchmark check scripts).
 """
 
 from __future__ import annotations
@@ -371,7 +370,7 @@ class SaturationDecision:
 
 
 def saturation(levels: Sequence[LevelMetrics], *, min_gain: float = MIN_GAIN) -> SaturationDecision:
-    """The level where system decode throughput stops rising (PLAN.md definition).
+    """The level where system decode throughput stops rising (see the module docstring).
 
     Concurrency is raised step by step; the saturated level is the last one before a step
     that fails or gains less than ``min_gain``.

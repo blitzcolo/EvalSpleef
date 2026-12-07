@@ -2,7 +2,7 @@
 
 The event log is append-only and authoritative; every state change must be
 accompanied by an event, and database rows are only projections of the log
-(AGENTS.md architecture rule 6, PRD appendix B.8).
+(PRD appendix B.8).
 
 Sequence numbers are scoped per ``batch_id``: they start at 1, are assigned by
 the store in ``append``, and ``read(batch_id, after_seq=n)`` returns only

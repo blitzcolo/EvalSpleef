@@ -1,6 +1,6 @@
 # Windows Golden VHDX 构建与使用指南
 
-本文档依据 `TECH-DESIGN.md` §7.4.6 (`hyperv`)、§7.7 与 `PRD.md` FR-SBX-08 编写，说明 EvalSpleef Windows 金镜像（Golden VHDX）的构建步骤、配置要求与沙箱生命周期管理。
+本文档说明 EvalSpleef Windows 金镜像（Golden VHDX）的构建步骤、配置要求与沙箱生命周期管理。
 
 ---
 

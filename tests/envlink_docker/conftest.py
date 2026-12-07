@@ -1,4 +1,4 @@
-"""Real-Docker stack for the envlink fault-injection suite (break-nat_v4.md P1 matrix).
+"""Real-Docker stack for the envlink fault-injection suite.
 
 Run it with::
 

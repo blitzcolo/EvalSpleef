@@ -1,6 +1,6 @@
 """A disconnect longer than the grace period, with the env's temporary files checked.
 
-The last P1 case of break-nat_v4.md. The client gives up after its grace (spec 7); the env cannot
+The last P1 case of the envlink fault matrix. The client gives up after its grace (spec 7); the env cannot
 know that, so its temporary upload stays registered until the session ends for the env side: the
 next attach of the session, which fences the old client, removes every registered temporary file
 (spec 5.5). The job, unlike the upload, survives: its result is stored and served to the new

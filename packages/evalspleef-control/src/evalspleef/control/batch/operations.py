@@ -1,7 +1,7 @@
 """Operator actions on finished trials: regrade, void and manual resolution (PRD appendix B.6/B.7).
 
 Every action appends events first and then updates the projections, so the
-event log stays authoritative (AGENTS.md rule 6):
+event log stays authoritative:
 
 * ``regrade`` re-runs the pure grading on the inputs recorded with the first
   grade and appends a new grade version; the agent is not run again.

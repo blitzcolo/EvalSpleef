@@ -60,5 +60,5 @@ service, started before the call returns) through the carrier's exec. Directory 
 ## Verification
 
 `packages/evalspleef-envlink/tests` runs an in-process relay and env-agent over real TLS
-WebSockets, with injected clocks (no sleeps). Runs against the Go relay and env-agent on real
-Docker, two VPS and a Windows Server 2025 host are recorded in PLAN.md.
+WebSockets, with injected clocks (no sleeps). It has also run against the Go relay and env-agent on real
+Docker, two VPS and a Windows Server 2025 host.

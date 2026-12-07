@@ -326,7 +326,7 @@ def _perf(inputs: ReleaseInputs) -> dict[str, Any]:
         }
     return {
         "batch_id": inputs.report.batch_id,
-        "definitions": "PLAN.md, Design: inference performance metrics in every report",
+        "definitions": "evalspleef.core.perf",
         "endpoints": out,
     }
 

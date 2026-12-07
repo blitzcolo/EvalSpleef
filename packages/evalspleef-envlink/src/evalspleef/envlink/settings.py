@@ -88,7 +88,7 @@ def relay_policy(
     """Add the relay hosts the way control adds the gateway host (FR-SBX-12, TECH-DESIGN 7.8).
 
     An OFF sandbox must still reach its relay and nothing else, so it becomes a whitelist of
-    the relay hosts alone (break-nat_v4: the outbound whitelist admits only the relay). A
+    the relay hosts alone (the outbound whitelist admits only the relay). A
     carrier that cannot enforce a hostname whitelist refuses creation.
     """
     if network.mode == NetMode.FULL:

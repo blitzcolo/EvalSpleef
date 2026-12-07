@@ -1,7 +1,7 @@
 """Event log envelope and event types (PRD appendix B.8, PRD FR-FLOW-04).
 
 The event log is append-only and authoritative; every state change must be
-accompanied by an event (AGENTS.md architecture rule 6, docs/02-eval-flow.md
+accompanied by an event (docs/02-eval-flow.md
 section 11).  This module only models the envelope and its canonical JSON
 encoding; it deliberately knows nothing about storage.
 

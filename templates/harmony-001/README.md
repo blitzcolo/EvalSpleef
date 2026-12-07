@@ -34,6 +34,4 @@ RUN useradd -u 10001 -m -s /bin/bash agent && \
 ```
 
 详情参阅：
-- `TECH-DESIGN.md` §7.4.9 (`device-pool`)
-- `PRD.md` FR-SBX-09
 - `docs/appendix/playbooks/harmony-device-pool.md`

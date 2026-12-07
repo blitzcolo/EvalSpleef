@@ -1,7 +1,6 @@
 """evalspleef.core.agreement — judge agreement metrics (PRD appendix C.5 11.3, AC-09, NFR-01).
 
-Pure functions, standard library only: no clock, no randomness, no global state
-(AGENTS.md rule 7), so the same input always yields the same output. Threshold
+Pure functions, standard library only: no clock, no randomness, no global state, so the same input always yields the same output. Threshold
 sources:
 
 - ``PERCENT_GATE`` / ``ADJACENT_GATE``: C.5 11.3 "calibration gate ≥0.70; adjacent-tier

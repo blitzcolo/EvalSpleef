@@ -1,6 +1,6 @@
 """Faults the session must not paper over: they surface as SessionLost (SandboxLost), or are refused.
 
-Cases 11, 12 and 13 of the envlink P1 fault matrix (break-nat_v4.md). See conftest for how to run.
+Cases 11, 12 and 13 of the envlink P1 fault matrix. See conftest for how to run.
 """
 
 from __future__ import annotations

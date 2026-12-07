@@ -5,7 +5,7 @@ connections. The env-agent inside the environment and the SDK in the evaluation 
 dial out to a relay over TLS WebSockets; sequenced control frames, per-job on-disk state and
 offset-based data reads make a dropped connection look like a slow call.
 
-The contract is `spec/protocol.md`; the design rationale is `docs/design/break-nat_v4.md`.
+The contract is `spec/protocol.md`.
 This module is the relay and the env-agent. The Python SDK lives in
 `packages/evalspleef-envlink` and shares only the spec and the frame vectors.
 

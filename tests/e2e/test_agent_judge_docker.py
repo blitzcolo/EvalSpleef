@@ -3,7 +3,7 @@
 Each sample gets a fresh judge sandbox from the pack's own image through the real lease
 manager and the real Docker adapter: role ``judge``, network off, the sanitised export
 uploaded read-only to ``/artifact``, a writable copy in ``/work``, ``/tmp`` as scratch.
-The proofs (PLAN.md "Design: the agent_judge component", "What will prove it"):
+The proofs:
 
 (a) a write to ``/artifact`` fails and the artifact hash is unchanged;
 (b) the judge writes and runs a Python helper in ``/tmp`` that starts the produced service

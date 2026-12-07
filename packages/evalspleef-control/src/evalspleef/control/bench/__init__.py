@@ -1,7 +1,7 @@
 """Inference benchmarks through the gateway (``spleef models bench``, probe P-12).
 
-Definitions: PLAN.md "Design: inference performance metrics in every report"; the metrics
-themselves are pure functions in :mod:`evalspleef.core.perf`.
+The metric definitions and the pure functions that compute them live in
+:mod:`evalspleef.core.perf`.
 """
 
 from .plan import BenchPlan, Shape, parse_shape

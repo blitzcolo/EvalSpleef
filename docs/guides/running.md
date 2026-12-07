@@ -1,6 +1,6 @@
 # Running EvalSpleef
 
-How to prepare the inputs of a batch and run it with `spleef`. Every command runs from the repository root. The end-to-end test (`tests/e2e`) follows exactly these steps against a fake model; `docs/evidence/e2e-batch.md` shows its transcripts.
+How to prepare the inputs of a batch and run it with `spleef`. Every command runs from the repository root. The end-to-end test (`tests/e2e`) follows exactly these steps against a fake model.
 
 ## 1. Install
 
@@ -201,7 +201,7 @@ A model with `mirror: true` needs a Hugging Face token that can create repositor
 
 ### Inference performance: `spleef models bench`
 
-Every inference run records TTFT, ITL, TPOT, end-to-end time and throughput (definitions: PLAN.md, "Design: inference performance metrics in every report"). Two sources feed the report:
+Every inference run records TTFT, ITL, TPOT, end-to-end time and throughput (definitions: `evalspleef.core.perf`). Two sources feed the report:
 
 - The gateway times every request passively on its monotonic clock (`ttft_ms`, `e2e_ms`, `tpot_ms`, ITL mean, p95, max and count in each usage record and `request.completed` event; `GET /admin/usage` returns them). A request that was not streamed has an end-to-end time only; TTFT, ITL and TPOT stay null, never estimated.
 - `spleef models bench` (after `models probe`, which publishes the endpoint's gateway route) measures an endpoint actively through the gateway with streaming requests: single requests at concurrency 1 with unique prompt prefixes, then a closed-loop concurrency sweep that stops when the next level adds less than 5% system decode throughput or requests fail.

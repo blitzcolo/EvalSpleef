@@ -94,7 +94,7 @@ class TrialVersions:
     runner_mode: str | None = None
     harbor: str | None = None
 
-    # Execution environment: host, runtime and measured guests (AGENTS.md rule 8).
+    # Execution environment: host, runtime and measured guests.
     execution_environment: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:

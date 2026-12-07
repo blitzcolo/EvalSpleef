@@ -1,6 +1,6 @@
 """env-agent deaths the session must survive: jobs live on under their shims, state reconciles.
 
-Cases 2, 6 and 10 of the envlink P1 fault matrix (break-nat_v4.md). See conftest for how to run.
+Cases 2, 6 and 10 of the envlink P1 fault matrix. See conftest for how to run.
 """
 
 from __future__ import annotations

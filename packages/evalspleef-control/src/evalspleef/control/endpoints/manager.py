@@ -1,6 +1,6 @@
 """EndpointManager: lifecycle state machine, operator tickets, warm-up and retirement.
 
-The event log is authoritative (AGENTS.md rule 6): every transition appends an ``endpoint.*``
+The event log is authoritative: every transition appends an ``endpoint.*``
 event first and then updates the ``endpoint`` row. The manager keeps no state of its own; each
 operation reloads the endpoint from the stores, so provider calls that mutate a handle in place
 can never corrupt it when they raise.

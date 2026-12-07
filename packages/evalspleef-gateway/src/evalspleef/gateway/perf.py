@@ -1,4 +1,4 @@
-"""Passive per-request timing on the gateway clock (PLAN.md inference performance design).
+"""Passive per-request timing on the gateway clock (definitions in evalspleef.core.perf).
 
 The gateway is the one data-plane choke point, so every carrier and vendor is timed the same
 way and no adapter needs code. Timing never changes what the client asked for: a request

@@ -14,7 +14,7 @@ __all__ = ["GENERATOR", "TOKENS_PER_LINE", "bench_prompt"]
 
 GENERATOR = "ledger-v1"
 TOKENS_PER_LINE = 31.5
-"""Measured on a Qwen tokenizer (docs/evidence/beam-1m-kv.md); other tokenizers land near it."""
+"""Measured on a Qwen tokenizer; other tokenizers land near it."""
 
 _WORDS = [
     "amber",

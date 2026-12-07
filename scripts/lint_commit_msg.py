@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lint git commit messages against the EvalSpleef commit rules (see AGENTS.md).
+"""Lint git commit messages against the EvalSpleef commit rules.
 
 Usage:
     lint_commit_msg.py <message-file>        # used by .githooks/commit-msg
@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         print("commit message rejected:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
-        print("See the 'Git and commits' section of AGENTS.md.", file=sys.stderr)
+        print("See the rules in scripts/lint_commit_msg.py.", file=sys.stderr)
         return 1
     return 0
 

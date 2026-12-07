@@ -930,7 +930,7 @@ class AppContext:
 
         Resolved once when the batch runs, from the registered model spec, the
         endpoint handle, its frozen probe report and the freeze record (PRD
-        FR-MOD-09, rule 8 of AGENTS.md: record reproducibility fields at creation).
+        FR-MOD-09: record reproducibility fields at creation).
         """
         manager = self.endpoint_manager()
         seeds: dict[str, dict[str, Any]] = {}

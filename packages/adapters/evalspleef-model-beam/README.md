@@ -99,4 +99,4 @@ Verified read-only against the real log API: `limit` is the row count (default 1
 `tests/` and the `beam-pod-fake` conformance target run against fakes: an in-memory gateway REST
 API (`httpx.MockTransport`), a fake SDK module driven by the real `launcher.deploy`, and a local
 OpenAI-compatible server. `test_launcher.py` also runs `launcher.py` as a real child process
-against a fake `beam` package. See `PLAN.md` for what ran against a real Beam workspace.
+against a fake `beam` package.

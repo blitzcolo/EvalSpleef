@@ -131,7 +131,6 @@ to a TLS upstream, off-list `CONNECT` is refused and audited, and `package_mirro
 rewrites registry requests to the configured mirror inside a container. The
 managed tests create two sandboxes with no pre-built network and assert the
 networks and proxies are gone afterwards. Not verified: native Linux dockerd.
-See `docs/evidence/egress-per-run.md`.
 
 ## exec, timeouts and files
 

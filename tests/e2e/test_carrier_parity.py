@@ -253,7 +253,7 @@ def _apple_providers_yaml(example: str) -> str:
     data["sandbox_instances"] = {
         APPLE_INSTANCE: {
             "adapter": "apple-container",
-            # The container name is also the guest hostname; see docs/evidence/ac03-carriers.md.
+            # The container name is also the guest hostname.
             "config": {"name_prefix": PREFIX},
             "limits": {"max_concurrency": APPLE_CONCURRENCY},
         }

@@ -4,7 +4,7 @@ An agentic LLM evaluation platform. It measures how much help (feedback levels F
 
 The platform owns its evaluation kernel and reaches the outside world through two provider interfaces: `ModelEndpointProvider` (where the model under test comes from) and `SandboxProvider` (where task workspaces and tools run). Vendor differences live only in adapters. The command line is `spleef`.
 
-Start with `PLAN.md` for what is built and how each part was verified, `AGENTS.md` for the repository layout, architecture rules and commit rules, and `PRD.md` / `TECH-DESIGN.md` for the requirements and design.
+Start with `QUICKSTART.md` for a first graded trial, `docs/guides/running.md` for the full guide and `CHANGELOG.md` for what each release supports and its known limits; `docs/00-conventions.md` to `docs/08-implementation-notes.md` hold the evaluation-flow, grading and isolation specs.
 
 ## Set up
 
@@ -51,7 +51,7 @@ uv run python scripts/build_templates.py --env logic-001 --env data-001 --env de
 uv run pytest tests/e2e -m e2e -q
 ```
 
-The test starts a real `spleef-gateway`, a fake OpenAI-compatible model server and real containers, then drives `spleef models register`, `models probe`, `batch plan`, `freeze`, `run` and `report`. The exact invocations and the resulting report are in `docs/evidence/e2e-batch.md`.
+The test starts a real `spleef-gateway`, a fake OpenAI-compatible model server and real containers, then drives `spleef models register`, `models probe`, `batch plan`, `freeze`, `run` and `report`.
 
 ## Adapter conformance
 
@@ -64,4 +64,4 @@ Run it from an empty directory so only the conformance cases are collected. `--s
 
 ## What is verified, and what is not
 
-Local Docker (directly and through the host agent over mutual-TLS gRPC on loopback), the gateway, the control plane, the PostgreSQL store and the task packs were run for real on one workstation. Everything that needs a vendor account or special hardware (Novita, E2B, Hugging Face, Tart, Hyper-V, libvirt, Apple container, Windows Sandbox, Kubernetes, the device pool) was tested only against fakes of its transport and is **not verified on a real host**. `PLAN.md` has the full table. Novita was discontinued on 2026-11-09: its adapters stay in the tree with their fake-backed tests, and nothing about them is verified any more.
+Local Docker (directly and through the host agent over mutual-TLS gRPC on loopback), the gateway, the control plane, the PostgreSQL store and the task packs were run for real on one workstation. Everything that needs a vendor account or special hardware (Novita, E2B, Hugging Face, Tart, Hyper-V, libvirt, Apple container, Windows Sandbox, Kubernetes, the device pool) was tested only against fakes of its transport and is **not verified on a real host**. Novita was discontinued on 2026-11-09: its adapters stay in the tree with their fake-backed tests, and nothing about them is verified any more.

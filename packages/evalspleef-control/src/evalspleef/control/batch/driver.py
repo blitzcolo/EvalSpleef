@@ -685,7 +685,7 @@ class BatchDriver:
     ) -> None:
         """Project the outcome into the trial row, grade rows and the terminal event.
 
-        Row states are projections of the event log (AGENTS.md rule 6): the
+        Row states are projections of the event log: the
         executor records the trial's transitions, and the row takes the state
         that the log replays to.
         """

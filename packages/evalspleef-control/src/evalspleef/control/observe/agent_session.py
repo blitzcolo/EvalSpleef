@@ -1,5 +1,4 @@
-"""One agent judge sample inside its own judge sandbox (PLAN.md "Design: the agent_judge
-component", points 3-6).
+"""One agent judge sample inside its own judge sandbox.
 
 The sandbox arrives fresh from the opener. The session lays out the three zones
 (``/artifact`` read-only, ``/work`` a writable copy, ``/tmp`` scratch), runs the action

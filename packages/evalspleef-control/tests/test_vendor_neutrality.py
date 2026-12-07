@@ -1,6 +1,6 @@
 """Architecture guard: vendor adapter names never decide behaviour in spi, core, control or gateway.
 
-AGENTS.md rule 1 keeps vendor differences in adapters. The guard reads the sources as
+Vendor differences stay in adapters. The guard reads the sources as
 Python syntax trees and flags every string literal and identifier equal to a vendor
 adapter name; docstrings and comments may still name vendors as examples.
 """
@@ -95,6 +95,6 @@ def test_neutral_packages_carry_no_vendor_names() -> None:
                 found.setdefault((relative, name), []).append(line)
     assert scanned > 100, "the guard did not find the package sources"
     leaks = {key: sorted(lines) for key, lines in found.items() if key not in EXEMPT}
-    assert leaks == {}, "vendor names belong in adapters (AGENTS.md rule 1)"
+    assert leaks == {}, "vendor names belong in adapters"
     stale = EXEMPT - found.keys()
     assert stale == set(), "drop exemptions that no longer match anything"

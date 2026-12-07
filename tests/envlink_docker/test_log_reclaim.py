@@ -1,6 +1,6 @@
 """Chatty background services across 200 steps with scheduler-driven log reclaim.
 
-Case 16 of the envlink P1 fault matrix (break-nat_v4.md). Four background services write to
+Case 16 of the envlink P1 fault matrix. Four background services write to
 stdout and stderr without end, into the logs of the jobs that started them; 200 commands follow,
 each carrying in ``gc`` the results the scheduler has already persisted. See conftest for how to
 run.

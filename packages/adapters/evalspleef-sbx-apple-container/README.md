@@ -28,7 +28,7 @@ enforced ones.
 
 Two trial-flow paths, uploading a nested directory **as** `/workspace` and
 writing under `/verify` in a verifier-role sandbox, failed on the real CLI before
-the fixes (found by the AC-03 parity run, `docs/evidence/ac03-carriers.md`). They
+the fixes (found by the AC-03 parity run). They
 are covered by live tests in `tests/test_live_carrier.py` and now by the
 conformance cases C-FILE-05 and C-FILE-06. C-NET-01 probes the gateway of every
 network `container network list` reports, not only the `default` one: with `off`

@@ -1,7 +1,6 @@
 """What one agent judge sample leaves behind: step records, usage and the artifact manifest.
 
-Records are the transcript the judge.verdict payload references by sha256 (03-grading 8.6,
-PLAN.md "Design: the agent_judge component" point 8). Grading reads only the recorded
+Records are the transcript the judge.verdict payload references by sha256 (03-grading 8.6). Grading reads only the recorded
 verdicts, so a regrade never re-runs a judge agent.
 """
 

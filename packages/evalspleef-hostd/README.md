@@ -124,7 +124,7 @@ uv run pytest --spleef-provider remote-mock --spleef-report /tmp/remote-mock pac
   concurrent request routing, dropped-tunnel and killed-server behaviour, reconnection, tracing.
 - Conformance through dial-out (2026-12-04): `remote-mock` 29 passed / 10 not applicable,
   `remote-docker` (real local Docker 29.9.3) 32 passed / 7 not applicable.
-- Real surface (2026-12-04, `docs/evidence/hostd-dial-out.md`): a real `spleef-hostd` process in
+- Real surface (2026-12-04): a real `spleef-hostd` process in
   dial-out mode against a control-plane process on one Mac: no listening TCP socket, create, exec,
   transfer and destroy on real Docker, `kill -9` and restart with typed fail-fast errors meanwhile.
 - Batch through the tunnel (2026-12-06, `tests/e2e/test_hostd_dialout_batch.py`): a real
